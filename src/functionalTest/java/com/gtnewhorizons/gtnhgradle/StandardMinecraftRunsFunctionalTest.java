@@ -103,6 +103,14 @@ class StandardMinecraftRunsFunctionalTest {
         Files.writeString(game.resolve("caller.txt"), "owned by the launcher");
         String[] arguments = { task, "-PrunDir=" + game, "--configuration-cache" };
         runner(arguments).build();
+        Path coreConfig = game.resolve("config/DreamCoreMod.properties");
+        if (task.startsWith("runClient")) {
+            assertTrue(
+                Files.readString(coreConfig)
+                    .contains("showConfirmExitWindow=false"));
+        } else {
+            assertFalse(Files.exists(coreConfig));
+        }
         assertEquals(
             game.toRealPath(),
             Path.of(
