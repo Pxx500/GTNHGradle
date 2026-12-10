@@ -3,8 +3,12 @@ package com.gtnewhorizons.gtnhgradle.runs;
 import java.io.UncheckedIOException;
 import java.io.File;
 import java.io.IOException;
+import java.io.InputStream;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.util.List;
+import java.util.Properties;
 
 import org.gradle.api.Project;
 
@@ -39,9 +43,17 @@ public final class MinecraftRuns {
                     .matches("run(Client|Server).*")) return;
                 if (requestedDirectory != null) {
                     task.setWorkingDir(requestedDirectory);
-                    task.doFirst(
-                        "select caller game directory",
-                        current -> ((RunMinecraftTask) current).setWorkingDir(requestedDirectory));
+                    task.doFirst("select caller game directory", current -> {
+                        RunMinecraftTask run = (RunMinecraftTask) current;
+                        run.setWorkingDir(requestedDirectory);
+                        if (run.getSide() == Distribution.CLIENT) {
+                            try {
+                                disableExitConfirmation(requestedDirectory.toPath());
+                            } catch (IOException failure) {
+                                throw new UncheckedIOException("Failed to configure client exit", failure);
+                            }
+                        }
+                    });
                     return;
                 }
                 var frozenClasspath = project.getObjects()
@@ -85,5 +97,28 @@ public final class MinecraftRuns {
                         .lifecycle("Minecraft instance prepared at {}", instance.gameDirectory());
                 });
             });
+    }
+
+    /** Allows an isolated client to shut down without an interactive mod dialog. */
+    public static void disableExitConfirmation(Path gameDirectory) throws IOException {
+        Path configuration = gameDirectory.resolve("config/DreamCoreMod.properties");
+        Properties properties = new Properties();
+        if (Files.exists(configuration)) {
+            try (InputStream input = Files.newInputStream(configuration)) {
+                properties.load(input);
+            }
+        }
+        properties.setProperty("showConfirmExitWindow", "false");
+        Files.createDirectories(configuration.getParent());
+        // Replace instead of writing through a possible link to the shared download cache
+        Path replacement = Files.createTempFile(configuration.getParent(), "dreamcore-", ".properties");
+        try {
+            try (var output = Files.newOutputStream(replacement)) {
+                properties.store(output, null);
+            }
+            Files.move(replacement, configuration, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(replacement);
+        }
     }
 }

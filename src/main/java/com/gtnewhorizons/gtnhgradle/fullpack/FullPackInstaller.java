@@ -24,6 +24,8 @@ import java.util.Set;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
+import com.gtnewhorizons.gtnhgradle.runs.MinecraftRuns;
+
 import de.undercouch.gradle.tasks.download.DownloadAction;
 
 /** Downloads and materializes a resolved full-pack client runtime. */
@@ -124,7 +126,10 @@ public final class FullPackInstaller {
                     }
                 }
                 materialize(manifest, currentOwner, currentModJar, dependencyOverlays, runtime);
-                if (client) applyClientOptionsOverrides(runtime, clientOptionsOverrides);
+                if (client) {
+                    applyClientOptionsOverrides(runtime, clientOptionsOverrides);
+                    MinecraftRuns.disableExitConfirmation(runtime);
+                }
                 return runtime;
             }
             final String identity = FullPackAssetCache.sha256(

@@ -59,6 +59,14 @@ class FullPackModuleFunctionalTest {
                         projectDirectory.resolve("build/fullpack/" + side.toLowerCase() + "-runtime.path"))));
             assertEquals("production QA", Files.readString(game.resolve("mods/qa.jar")));
             assertFalse(Files.exists(game.resolve("saves")));
+            Path coreConfig = game.resolve("config/DreamCoreMod.properties");
+            if ("Client".equals(side)) {
+                assertTrue(
+                    Files.readString(coreConfig)
+                        .contains("showConfirmExitWindow=false"));
+            } else {
+                assertFalse(Files.exists(coreConfig));
+            }
         }
     }
 

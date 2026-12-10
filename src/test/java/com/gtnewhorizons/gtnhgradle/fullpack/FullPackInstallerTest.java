@@ -21,6 +21,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Properties;
 import java.util.concurrent.Executors;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -42,6 +43,39 @@ class FullPackInstallerTest {
 
     @TempDir
     Path temporaryDirectory;
+
+    @Test
+    void callerOwnedClientDisablesExitConfirmationWithoutChangingPackConfig() throws Exception {
+        String configPath = "config/DreamCoreMod.properties";
+        String original = "showConfirmExitWindow=true\npatchItemFocusWarding=false\n";
+        FullPackManifest.File config = file(null, "/DreamCoreMod.properties", configPath, null);
+        FullPackManifest manifest = manifest("exit-dialog", List.of(config), List.of(), Map.of());
+        Path cacheRoot = temporaryDirectory.resolve("cache");
+        Path cachedConfig = cache(cacheRoot, config, bytes(original));
+        Path local = Files.writeString(temporaryDirectory.resolve("mod.jar"), "local mod");
+        FullPackInstaller installer = installer(cacheRoot);
+
+        Path isolated = installer.prepare(
+            manifest,
+            "CurrentMod",
+            local,
+            List.of(),
+            "client",
+            false,
+            null,
+            null,
+            temporaryDirectory.resolve("test"));
+        Properties properties = new Properties();
+        try (var input = Files.newInputStream(isolated.resolve(configPath))) {
+            properties.load(input);
+        }
+        assertEquals("false", properties.getProperty("showConfirmExitWindow"));
+        assertEquals("false", properties.getProperty("patchItemFocusWarding"));
+        assertEquals(original, Files.readString(cachedConfig));
+
+        Path ordinary = installer.prepare(manifest, "CurrentMod", local, List.of(), "client", false);
+        assertEquals(original, Files.readString(ordinary.resolve(configPath)));
+    }
 
     @Test
     void callerDirectoryContainsPackAndOverlaysWithoutSharedSaves() throws Exception {

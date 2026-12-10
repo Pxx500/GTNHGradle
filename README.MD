@@ -46,6 +46,7 @@ Launchers can pass `-PrunDir=<absolute game directory>` to select their own runt
 FullPack prepares the pack directly in that new or empty directory, without linking the checkout's saves.
 The caller owns its cleanup. Standard `runClient` and `runServer` tasks also respect `runDir`, leaving input
 snapshots and cleanup to the caller instead of allocating another instance.
+Clients launched with `runDir` disable the GTNH exit confirmation in their own configuration so they can shut down unattended.
 FullPack run tasks expose a `runtimeMods` file collection for additional production mod JARs.
 
 ### Using this fork in a mod repository
