@@ -47,7 +47,7 @@ dependencies {
     implementation("com.google.code.gson:gson:2.13.2")
 
     // All these plugins will be present in the classpath of the project using our plugin, but not activated until explicitly applied
-    api(pluginDep("com.gtnewhorizons.retrofuturagradle","2.0.6"))
+    api(pluginDep("com.gtnewhorizons.retrofuturagradle","2.0.9"))
 
     // Settings plugins
     api(pluginDep("com.diffplug.blowdryerSetup", "1.8.0"))
@@ -57,9 +57,6 @@ dependencies {
     api(pluginDep("com.gradleup.shadow", "9.6.1"))
     api(pluginDep("com.palantir.git-version", "4.3.0"))
     api(pluginDep("org.jetbrains.gradle.plugin.idea-ext", "1.4.1"))
-    api(pluginDep("org.jetbrains.kotlin.jvm", "2.2.21"))
-    api(pluginDep("org.jetbrains.kotlin.kapt", "2.2.21"))
-    api(pluginDep("com.google.devtools.ksp", "2.2.21-2.0.5"))
     api(pluginDep("de.undercouch.download", "5.7.0"))
     api(pluginDep("com.github.gmazzo.buildconfig", "6.1.0"))
     api(pluginDep("com.modrinth.minotaur", "2.9.0"))
