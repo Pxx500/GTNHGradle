@@ -25,6 +25,8 @@ if (-not (Test-Path -LiteralPath $completeMarker)) {
     $previousVersion = $env:VERSION
     $env:VERSION = $version
     try {
+        # Windows PowerShell turns redirected stderr output into a terminating error under "Stop"
+        $ErrorActionPreference = "Continue"
         # A daemon would inherit the output handles and keep callers waiting for them to close
         & (Join-Path $forkPath "gradlew.bat") --no-daemon -p $forkPath publishToMavenLocal "-Dmaven.repo.local=$repository"
         if ($LASTEXITCODE -ne 0) {
@@ -32,6 +34,7 @@ if (-not (Test-Path -LiteralPath $completeMarker)) {
         }
     } finally {
         $env:VERSION = $previousVersion
+        $ErrorActionPreference = "Stop"
     }
     New-Item -ItemType File -Force -Path $completeMarker | Out-Null
 }
