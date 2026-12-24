@@ -6,6 +6,8 @@ on:
     branches: [ master, main, v1.x ]
   push:
     branches: [ master, main, v1.x ]
+  # Pull requests opened by the upstream sync do not trigger workflows
+  workflow_dispatch:
 
 jobs:
   build-and-test:
