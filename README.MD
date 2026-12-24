@@ -57,7 +57,9 @@ Clone this repository, then run:
 .\install-local-fork.ps1
 ```
 
-This makes the fork available to every local project using GTNHGradle without changing their files. Run the installer again if you move the clone. Delete the installed file shown by the command to disable it.
+The installer publishes the checked-out commit to `<GRADLE_USER_HOME>/pxx500-gtnhgradle` and makes every local project using GTNHGradle use that version without changing their files. Run it again after updating the clone. It requires a clean checkout. Delete the installed file shown by the command to disable it.
+
+To test uncommitted fork changes in a mod, set `PXX500_GTNHGRADLE_PATH` to the fork checkout for that build. Gradle then compiles the fork as an included build with the Gradle version of the mod, which must be 9.7 or newer. Do not run several such builds of the same checkout at once, because they share its build directory.
 
 To test a local dependency, publish it to Maven Local:
 
