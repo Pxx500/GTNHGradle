@@ -2,12 +2,9 @@ package com.gtnewhorizons.gtnhgradle.fullpack;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.nio.channels.FileChannel;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.List;
-import java.util.LinkedHashMap;
+import java.util.HashMap;
 import java.util.Map;
 
 import org.gradle.api.services.BuildService;
@@ -16,12 +13,10 @@ import org.gradle.api.services.BuildServiceParameters;
 import com.gtnewhorizons.gtnhgradle.runs.MinecraftInstance;
 import com.gtnewhorizons.retrofuturagradle.shadow.com.google.common.io.Closer;
 
-/** Holds shared runtime leases until the Gradle build and its Minecraft process finish. */
+/** Holds exclusive runtime leases until the Gradle build and its Minecraft process finish. */
 public abstract class FullPackRuntimeLeaseService implements BuildService<BuildServiceParameters.None>, AutoCloseable {
 
-    private static final long LOCK_START = 0L;
-
-    private final Map<Path, FileChannel> channels = new LinkedHashMap<>();
+    private final Map<Path, Path> runtimes = new HashMap<>();
     private final Closer instances = Closer.create();
 
     public synchronized MinecraftInstance prepare(String task, Path root, Path sourceGame, List<Path> classpath,
@@ -34,25 +29,16 @@ public abstract class FullPackRuntimeLeaseService implements BuildService<BuildS
         }
     }
 
-    public synchronized void acquire(Path runtime) {
-        if (channels.containsKey(runtime)) {
-            return;
-        }
-        final Path leaseFile = leasePath(runtime);
-        try {
-            Files.createDirectories(leaseFile.getParent());
-            final FileChannel channel = FileChannel
-                .open(leaseFile, StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE);
-            try {
-                channel.lock(LOCK_START, Long.MAX_VALUE, true);
-                channels.put(runtime, channel);
-            } catch (IOException | RuntimeException e) {
-                channel.close();
-                throw e;
-            }
-        } catch (IOException e) {
-            throw new UncheckedIOException("Failed to lease full-pack runtime " + runtime, e);
-        }
+    synchronized void register(Path output, FullPackInstaller.PreparedRuntime runtime) {
+        instances.register(runtime);
+        runtimes.put(output, runtime.directory());
+    }
+
+    /** Each build launches its own leased directory even when another build writes the same path file. */
+    public synchronized Path runtime(Path output) {
+        Path directory = runtimes.get(output);
+        if (directory == null) throw new IllegalStateException("Full-pack runtime was not prepared for " + output);
+        return directory;
     }
 
     public static Path leasePath(Path runtime) {
@@ -62,16 +48,7 @@ public abstract class FullPackRuntimeLeaseService implements BuildService<BuildS
     @Override
     public synchronized void close() {
         try {
-            try {
-                instances.close();
-            } finally {
-                for (Map.Entry<Path, FileChannel> entry : channels.entrySet()) {
-                    try (FileChannel channel = entry.getValue()) {
-                        FullPackInstaller.recordLastUsed(entry.getKey());
-                    }
-                }
-                channels.clear();
-            }
+            instances.close();
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to release full-pack runtime lease", e);
         }

@@ -511,9 +511,7 @@ class FullPackModuleFunctionalTest {
         Path launcherPatch = runtime.resolve(".gtnh/launcher/lwjgl3ify-forgePatches.jar");
         Files.createDirectories(launcherPatch.getParent());
         Files.writeString(launcherPatch, "launcher");
-        Path runtimePathFile = projectDirectory.resolve("build/fullpack/client-runtime.path");
-        Files.createDirectories(runtimePathFile.getParent());
-        Files.writeString(runtimePathFile, runtime.toString());
+
         Files.writeString(projectDirectory.resolve("build.gradle.kts"), """
 
             tasks.register("verifyRunFullPackLauncher") {
@@ -547,7 +545,7 @@ class FullPackModuleFunctionalTest {
             }
             """, StandardOpenOption.APPEND);
 
-        BuildResult result = createRunner("verifyRunFullPackLauncher").build();
+        BuildResult result = createRunner("verifyRunFullPackLauncher", "-PrunDir=" + runtime).build();
 
         assertTrue(
             result.getOutput()
@@ -561,9 +559,7 @@ class FullPackModuleFunctionalTest {
         Path launcherPatch = runtime.resolve(".gtnh/launcher/lwjgl3ify-forgePatches.jar");
         Files.createDirectories(launcherPatch.getParent());
         Files.writeString(launcherPatch, "launcher");
-        Path runtimePathFile = projectDirectory.resolve("build/fullpack/client-runtime.path");
-        Files.createDirectories(runtimePathFile.getParent());
-        Files.writeString(runtimePathFile, runtime.toString());
+
         Files.writeString(projectDirectory.resolve("build.gradle.kts"), """
 
             tasks.register("verifyRunFullPackStartsWithoutEarlyDependencies") {
@@ -577,7 +573,8 @@ class FullPackModuleFunctionalTest {
             }
             """, StandardOpenOption.APPEND);
 
-        BuildResult result = createRunner("verifyRunFullPackStartsWithoutEarlyDependencies").build();
+        BuildResult result = createRunner("verifyRunFullPackStartsWithoutEarlyDependencies", "-PrunDir=" + runtime)
+            .build();
 
         assertTrue(
             result.getOutput()
@@ -587,17 +584,24 @@ class FullPackModuleFunctionalTest {
     @ParameterizedTest
     @ValueSource(booleans = { false, true })
     void runFullPackLaunchesThePreparedBootstrapWithConfigurationCache(boolean externalDirectory) throws IOException {
-        setupProject();
+        setupManifestProject(0);
         Path runtime = projectDirectory.resolve("fake-runtime");
         Path launcherPatch = runtime.resolve(".gtnh/launcher/lwjgl3ify-forgePatches.jar");
         writeBootstrapJar(launcherPatch);
+        Files.writeString(projectDirectory.resolve("local-manifest.json"), """
+            {"version":1,"files":[{"path":".gtnh/launcher/lwjgl3ify-forgePatches.jar","url":"%s"}]}
+            """.formatted(launcherPatch.toUri()));
         Path runtimePathFile = projectDirectory.resolve("build/fullpack/client-runtime.path");
         Files.createDirectories(runtimePathFile.getParent());
-        Files.writeString(runtimePathFile, runtime.toString());
         Files.writeString(projectDirectory.resolve("build.gradle.kts"), """
 
+            fullPack.manifestUrl.set(file("local-manifest.json").toURI().toString())
+            tasks.named("prepareFullPackClient") {
+                val pathFile = layout.buildDirectory.file("fullpack/client-runtime.path")
+                doLast { pathFile.get().asFile.writeText("another-launch") }
+            }
             tasks.named("runFullPack") {
-                setDependsOn(emptyList<Any>())
+                setDependsOn(if (project.hasProperty("runDir")) emptyList<Any>() else listOf("prepareFullPackClient"))
             }
             """, StandardOpenOption.APPEND);
 
@@ -675,22 +679,23 @@ class FullPackModuleFunctionalTest {
     @ParameterizedTest
     @ValueSource(booleans = { false, true })
     void runFullPackServerUsesProductionDedicatedServerLauncher(boolean externalDirectory) throws IOException {
-        setupProject();
+        setupManifestProject(0);
         Files.writeString(projectDirectory.resolve("gradle.properties"), """
             usesMixins = true
             usesMixinDebug = true
             mixinsPackage = mixin.mixins
             """, StandardOpenOption.APPEND);
         Files.createDirectories(projectDirectory.resolve("src/main/java/com/myname/mymodid/mixin/mixins"));
-        Path runtimePathFile = projectDirectory.resolve("build/fullpack/server-runtime.path");
-        Files.createDirectories(runtimePathFile.getParent());
-        Files.writeString(
-            runtimePathFile,
-            projectDirectory.resolve("fake-server-runtime")
-                .toString());
+        Files.writeString(projectDirectory.resolve("server-manifest.json"), "{\"version\":1,\"files\":[]}");
         Files.writeString(projectDirectory.resolve("build.gradle.kts"), """
 
+            fullPack.serverManifestUrl.set(file("server-manifest.json").toURI().toString())
+            tasks.named<com.gtnewhorizons.gtnhgradle.fullpack.PrepareFullPackClientTask>("prepareFullPackServer") {
+                localModJar.set(layout.projectDirectory.file("local-mod.jar"))
+            }
             tasks.register("verifyRunFullPackServerLauncher") {
+                val external = project.hasProperty("runDir")
+                if (!external) dependsOn("prepareFullPackServer")
                 doLast {
                     val run = tasks.named<com.gtnewhorizons.retrofuturagradle.minecraft.RunMinecraftTask>(
                         "runFullPackServer"
@@ -705,10 +710,16 @@ class FullPackModuleFunctionalTest {
                     check(
                         run.mainClass.get() == "-jar"
                     ) { "runFullPackServer must use the server launcher's executable JAR" }
+                    val prepared = if (external) file("fake-server-runtime") else {
+                        val path = file("build/fullpack/server-runtime.path")
+                        val directory = file(path.readText())
+                        path.writeText("another-launch")
+                        directory
+                    }
                     val launchArgs = run.argumentProviders.single().asArguments()
                     check(
                         file(launchArgs.first()).canonicalFile ==
-                            file("fake-server-runtime/lwjgl3ify-forgePatches.jar").canonicalFile
+                            prepared.resolve("lwjgl3ify-forgePatches.jar").canonicalFile
                     ) { "runFullPackServer must launch the patch from the prepared runtime" }
                     check(launchArgs.contains("nogui")) {
                         "runFullPackServer must disable the server GUI"
@@ -726,10 +737,6 @@ class FullPackModuleFunctionalTest {
             }
             """, StandardOpenOption.APPEND);
 
-        if (externalDirectory) Files.writeString(
-            runtimePathFile,
-            projectDirectory.resolve("another-launch")
-                .toString());
         BuildResult result = externalDirectory
             ? createRunner(
                 "verifyRunFullPackServerLauncher",

@@ -1,5 +1,6 @@
 package com.gtnewhorizons.gtnhgradle.fullpack;
 
+import java.io.Closeable;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
@@ -21,6 +22,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
@@ -28,7 +30,7 @@ import com.gtnewhorizons.gtnhgradle.runs.MinecraftRuns;
 
 import de.undercouch.gradle.tasks.download.DownloadAction;
 
-/** Downloads and materializes a resolved full-pack client runtime. */
+/** Prepares an isolated client or server installation for the lifetime of a launch. */
 public final class FullPackInstaller {
 
     private static final Duration CLIENT_RUNTIME_RETENTION = Duration.ofHours(24);
@@ -103,6 +105,36 @@ public final class FullPackInstaller {
     public Path prepare(FullPackManifest manifest, String currentOwner, Path currentModJar,
         List<FullPackDependencyOverlayPlanner.Overlay> dependencyOverlays, String runtimeDirectoryName,
         boolean cleanRuntime, Path clientOptionsOverrides, Path savesDirectory, Path runDirectory) {
+        try (var prepared = prepareLeased(
+            manifest,
+            currentOwner,
+            currentModJar,
+            dependencyOverlays,
+            runtimeDirectoryName,
+            cleanRuntime,
+            clientOptionsOverrides,
+            savesDirectory,
+            runDirectory)) {
+            return prepared.directory();
+        } catch (IOException e) {
+            throw new UncheckedIOException("Failed to prepare full-pack runtime", e);
+        }
+    }
+
+    record PreparedRuntime(Path directory, FileChannel channel, boolean client) implements Closeable {
+
+        @Override
+        public void close() throws IOException {
+            if (channel == null || !channel.isOpen()) return;
+            try (channel) {
+                if (client) recordLastUsed(directory);
+            }
+        }
+    }
+
+    PreparedRuntime prepareLeased(FullPackManifest manifest, String currentOwner, Path currentModJar,
+        List<FullPackDependencyOverlayPlanner.Overlay> dependencyOverlays, String runtimeDirectoryName,
+        boolean cleanRuntime, Path clientOptionsOverrides, Path savesDirectory, Path runDirectory) throws IOException {
         if (currentOwner == null || currentOwner.isBlank()) {
             throw new IllegalArgumentException("Current full-pack asset owner is required");
         }
@@ -113,88 +145,75 @@ public final class FullPackInstaller {
         final Path runsRoot = root.resolve("runs")
             .toAbsolutePath()
             .normalize();
-        try {
-            final boolean client = "client".equals(runtimeDirectoryName);
-            if (runDirectory != null) {
-                Path runtime = runDirectory.toAbsolutePath()
-                    .normalize();
+        final boolean client = "client".equals(runtimeDirectoryName);
+        if (runDirectory != null) {
+            Path runtime = runDirectory.toAbsolutePath()
+                .normalize();
+            Files.createDirectories(runtime);
+            try (var entries = Files.list(runtime)) {
+                if (entries.findAny()
+                    .isPresent()) {
+                    throw new IllegalArgumentException("runDir must be a new or empty game directory: " + runtime);
+                }
+            }
+            materialize(manifest, currentOwner, currentModJar, dependencyOverlays, runtime);
+            if (client) {
+                applyClientOptionsOverrides(runtime, clientOptionsOverrides);
+                MinecraftRuns.disableExitConfirmation(runtime);
+            }
+            return new PreparedRuntime(runtime, null, client);
+        }
+        final String identity = FullPackAssetCache.sha256(
+            currentOwner.length() + ":"
+                + currentOwner
+                + "\n"
+                + checkoutKey(currentModJar)
+                + "\n"
+                + manifest.digest()
+                + "\n"
+                + (client && savesDirectory != null ? "\nsaves:" + savesDirectory.toAbsolutePath()
+                    .normalize() : ""));
+        final Path sideRoot = resolveInside(runsRoot, sanitize(runtimeDirectoryName));
+        Files.createDirectories(sideRoot);
+        for (int slot = 0;; slot++) {
+            final Path runtime = selectRuntime(
+                sideRoot,
+                slot == 0 ? identity : FullPackAssetCache.sha256(identity + "\n" + slot));
+            final FileChannel channel = FileChannel.open(
+                FullPackRuntimeLeaseService.leasePath(runtime),
+                StandardOpenOption.CREATE,
+                StandardOpenOption.WRITE);
+            try {
+                if (tryExclusiveLock(channel) == null) {
+                    channel.close();
+                    continue;
+                }
+                if (cleanRuntime) {
+                    if (client) deleteClientRuntime(runtime);
+                    else deleteRuntime(runtime);
+                }
                 Files.createDirectories(runtime);
-                try (var entries = Files.list(runtime)) {
-                    if (entries.findAny()
-                        .isPresent()) {
-                        throw new IllegalArgumentException("runDir must be a new or empty game directory: " + runtime);
-                    }
-                }
-                materialize(manifest, currentOwner, currentModJar, dependencyOverlays, runtime);
-                if (client) {
-                    applyClientOptionsOverrides(runtime, clientOptionsOverrides);
-                    MinecraftRuns.disableExitConfirmation(runtime);
-                }
-                return runtime;
-            }
-            final String identity = FullPackAssetCache.sha256(
-                currentOwner.length() + ":"
-                    + currentOwner
-                    + "\n"
-                    + checkoutKey(currentModJar)
-                    + "\n"
-                    + manifest.digest()
-                    + "\n"
-                    + (client ? localInputDigest(currentModJar, dependencyOverlays) : "")
-                    + (client && savesDirectory != null ? "\nsaves:" + savesDirectory.toAbsolutePath()
-                        .normalize() : ""));
-            final Path sideRoot = resolveInside(runsRoot, sanitize(runtimeDirectoryName));
-            Files.createDirectories(sideRoot);
-            final Path runtime = selectRuntime(sideRoot, identity);
-            final Path preparationLock = runtime.resolveSibling(".prepare-" + runtime.getFileName() + ".lock");
-            try (
-                FileChannel channel = FileChannel
-                    .open(preparationLock, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
-                var ignored = channel.lock()) {
-                if (client) {
-                    prepareClient(
-                        manifest,
-                        currentOwner,
-                        currentModJar,
-                        dependencyOverlays,
-                        runsRoot,
-                        runtime,
-                        cleanRuntime);
-                    if (savesDirectory != null) {
-                        connectDirectory(runtime.resolve("saves"), savesDirectory);
-                    }
-                    applyClientOptionsOverrides(runtime, clientOptionsOverrides);
+                Path prepared = runtime.resolve(".gtnh/prepared");
+                if (Files.isRegularFile(prepared)) {
+                    refreshMods(manifest, currentOwner, currentModJar, dependencyOverlays, runtime, prepared);
                 } else {
-                    if (cleanRuntime) {
-                        deleteRuntime(runtime);
-                    }
-                    Files.createDirectories(runtime);
                     materialize(manifest, currentOwner, currentModJar, dependencyOverlays, runtime);
+                    Files.createDirectories(prepared.getParent());
+                    writeOverlays(prepared, dependencyOverlays);
                 }
-                return runtime;
+                if (client) {
+                    if (savesDirectory != null) connectDirectory(runtime.resolve("saves"), savesDirectory);
+                    applyClientOptionsOverrides(runtime, clientOptionsOverrides);
+                    recordLastUsed(runtime);
+                    cleanupExpiredClients(runsRoot, runtime);
+                }
+                return new PreparedRuntime(runtime, channel, client);
+            } catch (IOException | RuntimeException | Error failure) {
+                try (channel) {
+                    throw failure;
+                }
             }
-        } catch (IOException e) {
-            throw new UncheckedIOException("Failed to materialize full-pack runtime", e);
         }
-    }
-
-    private void prepareClient(FullPackManifest manifest, String currentOwner, Path currentModJar,
-        List<FullPackDependencyOverlayPlanner.Overlay> dependencyOverlays, Path runsRoot, Path runtime,
-        boolean cleanRuntime) throws IOException {
-        final Path prepared = runtime.resolve(".gtnh/prepared");
-        if (!cleanRuntime && Files.isRegularFile(prepared)) {
-            recordLastUsed(runtime);
-            cleanupExpiredClients(runsRoot, runtime);
-            return;
-        }
-
-        deleteClientRuntime(runtime);
-        Files.createDirectories(runtime);
-        materialize(manifest, currentOwner, currentModJar, dependencyOverlays, runtime);
-        Files.createDirectories(prepared.getParent());
-        Files.writeString(prepared, "", StandardCharsets.UTF_8);
-        recordLastUsed(runtime);
-        cleanupExpiredClients(runsRoot, runtime);
     }
 
     public static synchronized Path selectRuntime(Path sideRoot, String identity) throws IOException {
@@ -288,7 +307,9 @@ public final class FullPackInstaller {
                 FileChannel channel = FileChannel
                     .open(leaseFile, StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE);
                 var lease = tryExclusiveLock(channel)) {
-                if (lease == null) {
+                if (lease == null || !Files.getLastModifiedTime(lastUsed)
+                    .toInstant()
+                    .isBefore(cutoff)) {
                     return;
                 }
                 deleteClientRuntime(runtime);
@@ -309,20 +330,31 @@ public final class FullPackInstaller {
 
     private void materialize(FullPackManifest manifest, String currentOwner, Path currentModJar,
         List<FullPackDependencyOverlayPlanner.Overlay> dependencyOverlays, Path runtime) throws IOException {
-        final String localJarPath = manifest.files()
+        final Set<String> overlayPaths = new HashSet<>();
+        dependencyOverlays.forEach(overlay -> overlayPaths.add(overlay.manifestPath()));
+        installPack(manifest, currentOwner, runtime, overlayPaths, path -> true);
+        installDependencyOverlays(runtime, dependencyOverlays);
+        installTextFiles(runtime, manifest.textFiles());
+        installJar(currentModJar, resolveInside(runtime, localJarPath(manifest, currentOwner)));
+    }
+
+    private static String localJarPath(FullPackManifest manifest, String currentOwner) {
+        return manifest.files()
             .stream()
             .filter(file -> currentOwner.equalsIgnoreCase(file.owner()))
             .map(FullPackManifest.File::path)
             .findFirst()
             .orElse("mods/" + sanitize(currentOwner) + ".jar");
-        final Set<String> overlayPaths = new HashSet<>();
-        dependencyOverlays.forEach(overlay -> overlayPaths.add(overlay.manifestPath()));
+    }
+
+    private void installPack(FullPackManifest manifest, String currentOwner, Path runtime, Set<String> overlayPaths,
+        Predicate<String> include) throws IOException {
         final List<FullPackManifest.File> files = manifest.files()
             .stream()
             .filter(
                 file -> file.owner() == null || !file.owner()
                     .equalsIgnoreCase(currentOwner))
-            .filter(file -> !overlayPaths.contains(file.path()))
+            .filter(file -> include.test(file.path()) && !overlayPaths.contains(file.path()))
             .toList();
         final List<FullPackManifest.Asset> assets = new ArrayList<>(files);
         assets.addAll(manifest.archives());
@@ -332,43 +364,77 @@ public final class FullPackInstaller {
             final Path source = sources.get(i);
             final Path destination = resolveInside(runtime, file.path());
             Files.createDirectories(destination.getParent());
-            installImmutableFile(source, destination);
+            // The download is shared, but a game can write to any installed file
+            Files.copy(source, destination, StandardCopyOption.REPLACE_EXISTING);
         }
         for (int i = 0; i < manifest.archives()
             .size(); i++) {
             final FullPackManifest.Archive archive = manifest.archives()
                 .get(i);
-            extractZip(sources.get(files.size() + i), runtime, archive.exclude(), archive.keepExisting());
+            extractZip(sources.get(files.size() + i), runtime, archive.exclude(), archive.keepExisting(), include);
         }
-
-        installDependencyOverlays(runtime, dependencyOverlays);
-        installTextFiles(runtime, manifest.textFiles());
-
-        final Path localJarDestination = resolveInside(runtime, localJarPath);
-        Files.createDirectories(localJarDestination.getParent());
-        Files.copy(currentModJar, localJarDestination, StandardCopyOption.REPLACE_EXISTING);
     }
 
-    private static String localInputDigest(Path currentModJar,
-        List<FullPackDependencyOverlayPlanner.Overlay> dependencyOverlays) throws IOException {
-        final StringBuilder identity = new StringBuilder(FullPackAssetCache.sha256(currentModJar));
-        for (FullPackDependencyOverlayPlanner.Overlay overlay : dependencyOverlays.stream()
-            .sorted(Comparator.comparing(FullPackDependencyOverlayPlanner.Overlay::manifestPath))
-            .toList()) {
-            if (!Files.isRegularFile(overlay.source())) {
-                throw new IllegalArgumentException(
-                    "Full-pack dependency overlay JAR does not exist: " + overlay.source());
-            }
-            identity.append('\n')
-                .append(
-                    overlay.manifestPath()
-                        .length())
-                .append(':')
-                .append(overlay.manifestPath())
-                .append(':')
-                .append(FullPackAssetCache.sha256(overlay.source()));
+    private static void writeOverlays(Path prepared, List<FullPackDependencyOverlayPlanner.Overlay> overlays)
+        throws IOException {
+        Path tmp = Files.createTempFile(prepared.getParent(), "overlays-", ".tmp");
+        try {
+            Files.write(
+                tmp,
+                overlays.stream()
+                    .map(FullPackDependencyOverlayPlanner.Overlay::manifestPath)
+                    .toList());
+            Files.move(tmp, prepared, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(tmp);
         }
-        return FullPackAssetCache.sha256(identity.toString());
+    }
+
+    private void refreshMods(FullPackManifest manifest, String owner, Path localJar,
+        List<FullPackDependencyOverlayPlanner.Overlay> overlays, Path runtime, Path prepared) throws IOException {
+        Set<String> previous = new HashSet<>(Files.readAllLines(prepared));
+        Set<String> current = new HashSet<>();
+        overlays.forEach(overlay -> current.add(overlay.manifestPath()));
+        if (!previous.equals(current)) {
+            previous.removeAll(current);
+            if (!previous.isEmpty()) {
+                // Restore only the files hidden by removed overlays. Keep the rest of the instance intact
+                for (String path : previous) {
+                    Path target = resolveInside(runtime, path);
+                    boolean runtimeMod = target.getParent()
+                        .equals(runtime.resolve("mods"));
+                    boolean declared = manifest.files()
+                        .stream()
+                        .anyMatch(
+                            file -> file.path()
+                                .equals(path));
+                    if ((!runtimeMod && !declared) || !path.toLowerCase(java.util.Locale.ROOT)
+                        .endsWith(".jar")
+                        || (Files.exists(target.getParent()) && !target.getParent()
+                            .toRealPath()
+                            .startsWith(runtime.toRealPath()))) {
+                        throw new IOException("Invalid full-pack overlay destination: " + path);
+                    }
+                    Files.deleteIfExists(target);
+                }
+                installPack(manifest, owner, runtime, current, previous::contains);
+            }
+            writeOverlays(prepared, overlays);
+        }
+        installDependencyOverlays(runtime, overlays);
+        installJar(localJar, resolveInside(runtime, localJarPath(manifest, owner)));
+    }
+
+    private static void installJar(Path source, Path destination) throws IOException {
+        if (Files.isRegularFile(destination) && Files.mismatch(source, destination) == -1) return;
+        Files.createDirectories(destination.getParent());
+        Path tmp = Files.createTempFile(destination.getParent(), "mod-", ".tmp");
+        try {
+            Files.copy(source, tmp, StandardCopyOption.REPLACE_EXISTING);
+            Files.move(tmp, destination, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(tmp);
+        }
     }
 
     private static void deleteClientRuntime(Path runtime) throws IOException {
@@ -439,9 +505,7 @@ public final class FullPackInstaller {
                 throw new IllegalArgumentException(
                     "Full-pack dependency overlay JAR does not exist: " + overlay.source());
             }
-            final Path destination = resolveInside(runtime, overlay.manifestPath());
-            Files.createDirectories(destination.getParent());
-            Files.copy(overlay.source(), destination, StandardCopyOption.REPLACE_EXISTING);
+            installJar(overlay.source(), resolveInside(runtime, overlay.manifestPath()));
         }
     }
 
@@ -520,17 +584,8 @@ public final class FullPackInstaller {
         }
     }
 
-    private static void installImmutableFile(Path source, Path destination) throws IOException {
-        Files.deleteIfExists(destination);
-        try {
-            Files.createLink(destination, source);
-        } catch (UnsupportedOperationException | IOException e) {
-            Files.copy(source, destination, StandardCopyOption.REPLACE_EXISTING);
-        }
-    }
-
-    private static void extractZip(Path source, Path destinationRoot, Iterable<String> exclusions, boolean keepExisting)
-        throws IOException {
+    private static void extractZip(Path source, Path destinationRoot, Iterable<String> exclusions, boolean keepExisting,
+        Predicate<String> include) throws IOException {
         Files.createDirectories(destinationRoot);
         final Set<String> excluded = new HashSet<>();
         exclusions.forEach(excluded::add);
@@ -542,7 +597,8 @@ public final class FullPackInstaller {
                 final String canonicalName = destinationRoot.relativize(destination)
                     .toString()
                     .replace('\\', '/');
-                if (isExcluded(canonicalName, excluded) || keepExisting && Files.exists(destination)) {
+                if (!include.test(canonicalName) || isExcluded(canonicalName, excluded)
+                    || keepExisting && Files.exists(destination)) {
                     continue;
                 }
                 if (zipEntry.isDirectory()) {

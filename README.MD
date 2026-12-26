@@ -30,6 +30,10 @@ Or start a full dedicated server with:
 
 `runFullPack` runs `prepareFullPackClient` automatically. Downloaded files are shared between projects under
 `<GRADLE_USER_HOME>/caches/gtnh/fullpack`.
+Each game directory has private copies of installed files so changes cannot affect the shared downloads.
+Each checkout reuses an idle installation for the same manifest and side. Rebuilding the mod updates its JAR
+and local dependencies in place. A concurrent launch gets a separate installation while the first is busy.
+Server installations have independent worlds. The next ordinary launch uses the first available installation.
 Client worlds are stored in `run/fullpack/saves` in the current checkout and shared between its full-pack runs.
 Don't open the same world in two clients at once.
 Manifest downloads make up to five attempts with complete-download deadlines of
