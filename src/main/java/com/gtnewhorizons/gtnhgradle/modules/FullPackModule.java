@@ -310,15 +310,28 @@ public class FullPackModule implements GTNHModule {
             .configure(task -> {
                 configureClient.execute(task);
                 task.setGroup("GTNH Buildscript");
-                task.setDescription("Prepares reusable FullPack client files and Java launch arguments in runDir");
+                task.setDescription("Prepares reusable FullPack client files and Java launch arguments");
                 task.getSourceNatives()
                     .fileValue(minecraftTasks.getLwjgl3NativesDirectory());
-                if (requestedDirectory == null) {
+                final Path launchFile = project.getProviders()
+                    .gradleProperty("horizonQaClientLaunchFile")
+                    .map(Path::of)
+                    .map(Path::normalize)
+                    .getOrNull();
+                if (requestedDirectory == null || launchFile == null
+                    || !launchFile.isAbsolute()
+                    || launchFile.getFileName() == null
+                    || launchFile.startsWith(requestedDirectory.toPath())) {
                     task.setDependsOn(List.of());
-                    task.doFirst("require an isolated preparation directory", ignored -> {
-                        throw new GradleException("prepareFullPackClientLaunch requires -PrunDir=<new game directory>");
+                    task.doFirst("require separate game and launch directories", ignored -> {
+                        throw new GradleException(
+                            "prepareFullPackClientLaunch requires -PrunDir=<new game directory> and "
+                                + "-PhorizonQaClientLaunchFile=<absolute file in a new directory outside runDir>");
                     });
+                    return;
                 }
+                task.getLaunchFile()
+                    .fileValue(launchFile.toFile());
             });
         tasks.register("runFullPackServer", RunMinecraftTask.class, Distribution.DEDICATED_SERVER)
             .configure(task -> {

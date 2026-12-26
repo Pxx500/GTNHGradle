@@ -52,14 +52,15 @@ FullPack run tasks expose a `runtimeMods` file collection for additional product
 Launchers that start multiple offline clients can prepare their common inputs once:
 
 ```shell
-./gradlew prepareFullPackClientLaunch -PrunDir=/absolute/path/to/template
+./gradlew prepareFullPackClientLaunch -PrunDir=/absolute/path/to/template -PhorizonQaClientLaunchFile=/absolute/path/to/launch/client.json
 ```
 
-Use a fresh template directory. This task exposes the same `runtimeMods` collection as `runFullPack`.
-It prepares the game files and writes `.gtnh/launch/client.json` with `javaExecutable`, `jvmArgs`,
+Use a fresh template directory and an absolute launch file path in a new directory outside the template.
+This task exposes the same `runtimeMods` collection as `runFullPack`.
+It prepares the game files and writes the requested launch file with `javaExecutable`, `jvmArgs`,
 `classpath`, `mainClass` and `args`. The classpath and native library copies sit beside the JSON.
 
-For each client, copy the template to its own game directory, omitting `.gtnh/launch`.
+For each client, copy the template to its own game directory.
 Start Java there with the JVM arguments, `-cp` and the classpath joined with the platform path separator,
 then the main class and game arguments. Replace the value of `--gameDir` with that client's directory.
 Set `--username`, `--uuid` and session-specific JVM arguments per client as needed.

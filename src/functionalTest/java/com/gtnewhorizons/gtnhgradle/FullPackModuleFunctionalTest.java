@@ -40,6 +40,25 @@ class FullPackModuleFunctionalTest {
     Path projectDirectory;
 
     @Test
+    void requiresAnExplicitLaunchFileOutsideTheGameDirectory() throws Exception {
+        setupManifestProject(0);
+        Path game = projectDirectory.resolve("template");
+        for (String file : List.of(
+            "",
+            "relative/plan.json",
+            game.resolve("launch/plan.json")
+                .toString())) {
+            var args = new ArrayList<>(List.of("prepareFullPackClientLaunch", "-PrunDir=" + game));
+            if (!file.isEmpty()) args.add("-PhorizonQaClientLaunchFile=" + file);
+            var result = createRunner(args.toArray(String[]::new)).buildAndFail();
+            assertTrue(
+                result.getOutput()
+                    .contains("-PhorizonQaClientLaunchFile="));
+            assertFalse(Files.exists(game));
+        }
+    }
+
+    @Test
     void preparesOneLaunchForTwoIndependentClients() throws Exception {
         setupManifestProject(0);
         Path patch = projectDirectory.resolve("bootstrap.jar");
@@ -58,13 +77,22 @@ class FullPackModuleFunctionalTest {
             """, StandardOpenOption.APPEND);
 
         Path template = projectDirectory.resolve("shared template");
+        Path descriptor = projectDirectory.resolve("shared launch/plan.json");
         createRunner(
             "prepareFullPackClientLaunch",
             "-PrunDir=" + template,
+            "-PhorizonQaClientLaunchFile=" + descriptor,
             "--mcJvmArgs=-Dfixture.prepared=true",
             "--configuration-cache").build();
-        var plan = JsonParser.parseString(Files.readString(template.resolve(".gtnh/launch/client.json")))
+        var plan = JsonParser.parseString(Files.readString(descriptor))
             .getAsJsonObject();
+        assertFalse(Files.exists(template.resolve(".gtnh/launch")));
+        assertTrue(Files.isDirectory(descriptor.resolveSibling("natives")));
+        plan.getAsJsonArray("classpath")
+            .forEach(
+                entry -> assertTrue(
+                    Path.of(entry.getAsString())
+                        .startsWith(descriptor.getParent())));
         assertEquals(
             1,
             plan.getAsJsonArray("jvmArgs")

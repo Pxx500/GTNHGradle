@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -15,6 +16,7 @@ import javax.inject.Inject;
 import org.gradle.api.GradleException;
 import org.gradle.api.file.DirectoryProperty;
 import org.gradle.api.file.FileSystemOperations;
+import org.gradle.api.file.RegularFileProperty;
 import org.gradle.api.invocation.Gradle;
 import org.gradle.api.tasks.Internal;
 import org.gradle.api.tasks.TaskAction;
@@ -39,15 +41,20 @@ public abstract class PrepareFullPackClientLaunchTask extends RunMinecraftTask {
     @Internal
     public abstract DirectoryProperty getSourceNatives();
 
+    @Internal
+    public abstract RegularFileProperty getLaunchFile();
+
     @Override
     @TaskAction
     public void exec() {
         if (!"0".equals(getAccessToken().get())) {
             throw new GradleException("A prepared FullPack client launch requires an offline Minecraft identity");
         }
-        final Path game = getWorkingDir().toPath();
+        final Path descriptor = getLaunchFile().get()
+            .getAsFile()
+            .toPath();
         try {
-            final Path launch = Files.createDirectory(game.resolve(".gtnh/launch"));
+            final Path launch = Files.createDirectory(descriptor.getParent());
             final List<String> classpath = new ArrayList<>();
             for (File entry : getClasspath()) {
                 final Path source = entry.toPath();
@@ -85,8 +92,7 @@ public abstract class PrepareFullPackClientLaunchTask extends RunMinecraftTask {
             plan.put("mainClass", getMainClass().get());
             plan.put("jvmArgs", getAllJvmArgs());
             plan.put("args", args);
-            final Path descriptor = launch.resolve("client.json");
-            Files.writeString(descriptor, new Gson().toJson(plan));
+            Files.writeString(descriptor, new Gson().toJson(plan), StandardOpenOption.CREATE_NEW);
             getLogger().lifecycle("Prepared FullPack client launch at {}", descriptor);
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to prepare the FullPack client launch", e);
