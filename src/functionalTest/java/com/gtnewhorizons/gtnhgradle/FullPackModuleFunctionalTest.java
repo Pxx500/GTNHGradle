@@ -65,6 +65,13 @@ class FullPackModuleFunctionalTest {
             "--configuration-cache").build();
         var plan = JsonParser.parseString(Files.readString(template.resolve(".gtnh/launch/client.json")))
             .getAsJsonObject();
+        assertEquals(
+            1,
+            plan.getAsJsonArray("jvmArgs")
+                .asList()
+                .stream()
+                .filter(arg -> "-Dfixture.prepared=true".equals(arg.getAsString()))
+                .count());
         assertEquals("production QA", Files.readString(template.resolve("mods/qa.jar")));
         assertEquals("initial", Files.readString(template.resolve("config/test.cfg")));
         assertFalse(Files.exists(template.resolve("saves")));

@@ -70,8 +70,6 @@ public abstract class PrepareFullPackClientLaunchTask extends RunMinecraftTask {
                 natives);
             systemProperty("java.library.path", natives + File.pathSeparator + System.getProperty("java.library.path"));
 
-            final List<String> jvmArgs = new ArrayList<>(getJvmArguments().get());
-            jvmArgs.addAll(getAllJvmArgs());
             final List<String> args = new ArrayList<>(getArgs());
             getArgumentProviders().forEach(
                 provider -> provider.asArguments()
@@ -85,7 +83,7 @@ public abstract class PrepareFullPackClientLaunchTask extends RunMinecraftTask {
                     .getAbsolutePath());
             plan.put("classpath", classpath);
             plan.put("mainClass", getMainClass().get());
-            plan.put("jvmArgs", jvmArgs);
+            plan.put("jvmArgs", getAllJvmArgs());
             plan.put("args", args);
             final Path descriptor = launch.resolve("client.json");
             Files.writeString(descriptor, new Gson().toJson(plan));
