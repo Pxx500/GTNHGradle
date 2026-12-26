@@ -37,6 +37,7 @@ import com.gtnewhorizons.gtnhgradle.GTNHModule;
 import com.gtnewhorizons.gtnhgradle.PropertiesConfiguration;
 import com.gtnewhorizons.gtnhgradle.fullpack.FullPackExtension;
 import com.gtnewhorizons.gtnhgradle.fullpack.FullPackRuntimeLeaseService;
+import com.gtnewhorizons.gtnhgradle.fullpack.PrepareFullPackClientLaunchTask;
 import com.gtnewhorizons.gtnhgradle.fullpack.PrepareFullPackClientTask;
 import com.gtnewhorizons.retrofuturagradle.MinecraftExtension;
 import com.gtnewhorizons.retrofuturagradle.ObfuscationAttribute;
@@ -251,58 +252,73 @@ public class FullPackModule implements GTNHModule {
                 .addAll(modernJvmArgs);
         };
 
-        tasks.register("runFullPack", RunMinecraftTask.class, Distribution.CLIENT)
-            .configure(task -> {
-                task.getExtensions()
-                    .add(
-                        "runtimeMods",
-                        prepare.get()
-                            .getAdditionalMods());
-                final ConfigurableFileCollection launcherClasspath = project.getObjects()
-                    .fileCollection();
-                task.usesService(runtimeLease);
-                task.getLwjglVersion()
-                    .set(3);
-                configureRun.execute(task);
-                task.setDescription("Runs the complete GTNH client with the locally built mod");
-                task.dependsOn(
-                    minecraftTasks.getTaskDownloadVanillaJars(),
-                    minecraftTasks.getTaskDownloadVanillaAssets(),
-                    prepare);
+        final Action<RunMinecraftTask> configureClient = task -> {
+            task.getExtensions()
+                .add(
+                    "runtimeMods",
+                    prepare.get()
+                        .getAdditionalMods());
+            final ConfigurableFileCollection launcherClasspath = project.getObjects()
+                .fileCollection();
+            task.usesService(runtimeLease);
+            task.getLwjglVersion()
+                .set(3);
+            configureRun.execute(task);
+            task.setDescription("Runs the complete GTNH client with the locally built mod");
+            task.dependsOn(
+                minecraftTasks.getTaskDownloadVanillaJars(),
+                minecraftTasks.getTaskDownloadVanillaAssets(),
+                prepare);
 
-                task.classpath(mcpTasks.getForgeUniversalConfiguration());
-                task.classpath(minecraftTasks.getVanillaClientLocation());
-                task.classpath(mcpTasks.getPatchedConfiguration());
-                task.classpath(JVMDowngraderModule.getDowngradedApiConfiguration(project, 17));
-                task.getMainClass()
-                    .set("com.gtnewhorizons.retrofuturabootstrap.MainStartOnFirstThread");
-                task.getTweakClasses()
-                    .add(
-                        minecraft.getMinorMcVersion()
-                            .map(
-                                version -> version <= 7 ? "cpw.mods.fml.common.launcher.FMLTweaker"
-                                    : "net.minecraftforge.fml.common.launcher.FMLTweaker"));
-                task.doFirst("select prepared full-pack runtime", currentTask -> {
-                    final RunMinecraftTask runTask = (RunMinecraftTask) currentTask;
-                    final File preparedRuntime = requestedDirectory != null ? requestedDirectory
-                        : readRuntimeDirectory(clientRuntimePathFile);
-                    final File launcherPatch = new File(preparedRuntime, ".gtnh/launcher/lwjgl3ify-forgePatches.jar");
-                    if (!launcherPatch.isFile()) {
-                        throw new GradleException("Prepared full-pack runtime is missing " + launcherPatch);
-                    }
-                    final File earlyDependenciesDirectory = new File(preparedRuntime, "falsepattern");
-                    final File[] earlyDependencies = earlyDependenciesDirectory.isDirectory()
-                        ? earlyDependenciesDirectory.listFiles(
-                            file -> file.isFile() && file.getName()
-                                .endsWith(".jar"))
-                        : new File[0];
-                    runTask.classpath((Object[]) earlyDependencies);
-                    launcherClasspath.setFrom(launcherPatch);
-                    runTask.setClasspath(launcherClasspath.plus(runTask.getClasspath()));
-                    runTask.setWorkingDir(preparedRuntime);
-                    runtimeLease.get()
-                        .acquire(preparedRuntime.toPath());
-                });
+            task.classpath(mcpTasks.getForgeUniversalConfiguration());
+            task.classpath(minecraftTasks.getVanillaClientLocation());
+            task.classpath(mcpTasks.getPatchedConfiguration());
+            task.classpath(JVMDowngraderModule.getDowngradedApiConfiguration(project, 17));
+            task.getMainClass()
+                .set("com.gtnewhorizons.retrofuturabootstrap.MainStartOnFirstThread");
+            task.getTweakClasses()
+                .add(
+                    minecraft.getMinorMcVersion()
+                        .map(
+                            version -> version <= 7 ? "cpw.mods.fml.common.launcher.FMLTweaker"
+                                : "net.minecraftforge.fml.common.launcher.FMLTweaker"));
+            task.doFirst("select prepared full-pack runtime", currentTask -> {
+                final RunMinecraftTask runTask = (RunMinecraftTask) currentTask;
+                final File preparedRuntime = requestedDirectory != null ? requestedDirectory
+                    : readRuntimeDirectory(clientRuntimePathFile);
+                final File launcherPatch = new File(preparedRuntime, ".gtnh/launcher/lwjgl3ify-forgePatches.jar");
+                if (!launcherPatch.isFile()) {
+                    throw new GradleException("Prepared full-pack runtime is missing " + launcherPatch);
+                }
+                final File earlyDependenciesDirectory = new File(preparedRuntime, "falsepattern");
+                final File[] earlyDependencies = earlyDependenciesDirectory.isDirectory()
+                    ? earlyDependenciesDirectory.listFiles(
+                        file -> file.isFile() && file.getName()
+                            .endsWith(".jar"))
+                    : new File[0];
+                runTask.classpath((Object[]) earlyDependencies);
+                launcherClasspath.setFrom(launcherPatch);
+                runTask.setClasspath(launcherClasspath.plus(runTask.getClasspath()));
+                runTask.setWorkingDir(preparedRuntime);
+                runtimeLease.get()
+                    .acquire(preparedRuntime.toPath());
+            });
+        };
+        tasks.register("runFullPack", RunMinecraftTask.class, Distribution.CLIENT)
+            .configure(configureClient);
+        tasks.register("prepareFullPackClientLaunch", PrepareFullPackClientLaunchTask.class)
+            .configure(task -> {
+                configureClient.execute(task);
+                task.setGroup("GTNH Buildscript");
+                task.setDescription("Prepares reusable FullPack client files and Java launch arguments in runDir");
+                task.getSourceNatives()
+                    .fileValue(minecraftTasks.getLwjgl3NativesDirectory());
+                if (requestedDirectory == null) {
+                    task.setDependsOn(List.of());
+                    task.doFirst("require an isolated preparation directory", ignored -> {
+                        throw new GradleException("prepareFullPackClientLaunch requires -PrunDir=<new game directory>");
+                    });
+                }
             });
         tasks.register("runFullPackServer", RunMinecraftTask.class, Distribution.DEDICATED_SERVER)
             .configure(task -> {
