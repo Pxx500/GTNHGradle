@@ -5,6 +5,8 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.io.IOException;
+import java.io.File;
+import java.util.ArrayList;
 import java.util.List;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -28,12 +30,154 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.gtnewhorizons.retrofuturagradle.shadow.com.google.common.collect.ImmutableMap;
+import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import com.sun.net.httpserver.HttpServer;
 
 class FullPackModuleFunctionalTest {
 
     @TempDir
     Path projectDirectory;
+
+    @Test
+    void requiresAnExplicitLaunchFileOutsideTheGameDirectory() throws Exception {
+        setupManifestProject(0);
+        Path game = projectDirectory.resolve("template");
+        for (String file : List.of(
+            "",
+            "relative/plan.json",
+            game.resolve("launch/plan.json")
+                .toString())) {
+            var args = new ArrayList<>(List.of("prepareFullPackClientLaunch", "-PrunDir=" + game));
+            if (!file.isEmpty()) args.add("-PhorizonQaClientLaunchFile=" + file);
+            var result = createRunner(args.toArray(String[]::new)).buildAndFail();
+            assertTrue(
+                result.getOutput()
+                    .contains("-PhorizonQaClientLaunchFile="));
+            assertFalse(Files.exists(game));
+        }
+    }
+
+    @Test
+    void preparesOneLaunchForTwoIndependentClients() throws Exception {
+        setupManifestProject(0);
+        Path patch = projectDirectory.resolve("bootstrap.jar");
+        writeBootstrapJar(patch);
+        Files.writeString(projectDirectory.resolve("qa.jar"), "production QA");
+        Files.writeString(projectDirectory.resolve("local-manifest.json"), """
+            {"version":1,"files":[{"path":".gtnh/launcher/lwjgl3ify-forgePatches.jar","url":"%1$s"},
+                                  {"path":"falsepattern/early.jar","url":"%1$s"},
+                                  {"path":"falsepattern/nested/ignored.jar","url":"%1$s"}],
+             "textFiles":{"config/test.cfg":"initial"}}
+            """.formatted(patch.toUri()));
+        Files.writeString(projectDirectory.resolve("build.gradle.kts"), """
+
+            fullPack.manifestUrl.set(file("local-manifest.json").toURI().toString())
+            tasks.named("prepareFullPackClientLaunch") {
+                (extensions.getByName("runtimeMods") as ConfigurableFileCollection).from(file("qa.jar"))
+            }
+            """, StandardOpenOption.APPEND);
+
+        Path template = projectDirectory.resolve("shared template");
+        Path descriptor = projectDirectory.resolve("shared launch/plan.json");
+        createRunner(
+            "prepareFullPackClientLaunch",
+            "-PrunDir=" + template,
+            "-PhorizonQaClientLaunchFile=" + descriptor,
+            "--mcJvmArgs=-Dfixture.prepared=true",
+            "--configuration-cache").build();
+        var plan = JsonParser.parseString(Files.readString(descriptor))
+            .getAsJsonObject();
+        assertFalse(Files.exists(template.resolve(".gtnh/launch")));
+        var classpath = plan.getAsJsonArray("classpath")
+            .asList()
+            .stream()
+            .map(
+                entry -> Path.of(entry.getAsString())
+                    .getFileName()
+                    .toString())
+            .toList();
+        assertTrue(classpath.contains("early.jar"));
+        assertFalse(classpath.contains("ignored.jar"));
+        assertTrue(Files.isDirectory(descriptor.resolveSibling("natives")));
+        plan.getAsJsonArray("classpath")
+            .forEach(
+                entry -> assertTrue(
+                    Path.of(entry.getAsString())
+                        .startsWith(descriptor.getParent())));
+        assertEquals(
+            1,
+            plan.getAsJsonArray("jvmArgs")
+                .asList()
+                .stream()
+                .filter(arg -> "-Dfixture.prepared=true".equals(arg.getAsString()))
+                .count());
+        assertEquals("production QA", Files.readString(template.resolve("mods/qa.jar")));
+        assertEquals("initial", Files.readString(template.resolve("config/test.cfg")));
+        assertFalse(Files.exists(template.resolve("saves")));
+        Files.delete(patch);
+        Files.delete(projectDirectory.resolve("qa.jar"));
+
+        Path alice = projectDirectory.resolve("Alice game");
+        Path bob = projectDirectory.resolve("Bob game");
+        Process first = launchPreparedClient(plan, template, alice, bob);
+        try {
+            Process second = launchPreparedClient(plan, template, bob, alice);
+            try {
+                for (Process process : List.of(first, second)) {
+                    assertTrue(process.waitFor(30, TimeUnit.SECONDS));
+                    assertEquals(
+                        0,
+                        process.exitValue(),
+                        new String(
+                            process.getInputStream()
+                                .readAllBytes(),
+                            StandardCharsets.UTF_8));
+                }
+                assertEquals(alice.toString(), Files.readString(alice.resolve("started.txt")));
+                assertEquals(bob.toString(), Files.readString(bob.resolve("started.txt")));
+                assertEquals(alice.toString(), Files.readString(alice.resolve("config/test.cfg")));
+                assertEquals(bob.toString(), Files.readString(bob.resolve("config/test.cfg")));
+                assertEquals("initial", Files.readString(template.resolve("config/test.cfg")));
+                assertFalse(Files.exists(template.resolve("started.txt")));
+            } finally {
+                second.destroyForcibly();
+            }
+        } finally {
+            first.destroyForcibly();
+        }
+    }
+
+    private static Process launchPreparedClient(JsonObject plan, Path template, Path game, Path peer)
+        throws IOException {
+        Files.createDirectories(game.resolve("mods"));
+        Files.copy(template.resolve("mods/qa.jar"), game.resolve("mods/qa.jar"));
+        Files.createDirectories(game.resolve("config"));
+        Files.copy(template.resolve("config/test.cfg"), game.resolve("config/test.cfg"));
+        var command = new ArrayList<String>();
+        command.add(
+            plan.get("javaExecutable")
+                .getAsString());
+        plan.getAsJsonArray("jvmArgs")
+            .forEach(arg -> command.add(arg.getAsString()));
+        command.add("-Dfixture.peer=" + peer.resolve("started.txt"));
+        command.add("-cp");
+        var classpath = new ArrayList<String>();
+        plan.getAsJsonArray("classpath")
+            .forEach(path -> classpath.add(path.getAsString()));
+        command.add(String.join(File.pathSeparator, classpath));
+        command.add(
+            plan.get("mainClass")
+                .getAsString());
+        var args = new ArrayList<String>();
+        plan.getAsJsonArray("args")
+            .forEach(arg -> args.add(arg.getAsString()));
+        args.set(args.indexOf("--gameDir") + 1, game.toString());
+        command.addAll(args);
+        return new ProcessBuilder(command).directory(game.toFile())
+            .redirectErrorStream(true)
+            .start();
+    }
 
     @Test
     void callerDirectoryAndRuntimeModsAreUsedDuringPackPreparation() throws Exception {
@@ -446,38 +590,7 @@ class FullPackModuleFunctionalTest {
         setupProject();
         Path runtime = projectDirectory.resolve("fake-runtime");
         Path launcherPatch = runtime.resolve(".gtnh/launcher/lwjgl3ify-forgePatches.jar");
-        Files.createDirectories(launcherPatch.getParent());
-        Path source = projectDirectory.resolve("bootstrap-source");
-        Files.createDirectories(source);
-        Path main = source.resolve("MainStartOnFirstThread.java");
-        Path loader = source.resolve("RfbSystemClassLoader.java");
-        Files.writeString(main, """
-            package com.gtnewhorizons.retrofuturabootstrap;
-            public class MainStartOnFirstThread {
-                public static void main(String[] args) throws Exception {
-                    Class.forName("xyz.wagyourtail.jvmdg.j18.stub.java_base.J_L_System");
-                    System.out.println("prepared bootstrap launched");
-                }
-            }
-            """);
-        Files.writeString(loader, """
-            package com.gtnewhorizons.retrofuturabootstrap;
-            public class RfbSystemClassLoader extends ClassLoader {
-                public RfbSystemClassLoader(ClassLoader parent) { super(parent); }
-            }
-            """);
-        assertEquals(
-            0,
-            ToolProvider.getSystemJavaCompiler()
-                .run(null, null, null, "--release", "17", "-d", source.toString(), main.toString(), loader.toString()));
-        try (JarOutputStream jar = new JarOutputStream(Files.newOutputStream(launcherPatch))) {
-            for (String name : new String[] { "MainStartOnFirstThread", "RfbSystemClassLoader" }) {
-                String entry = "com/gtnewhorizons/retrofuturabootstrap/" + name + ".class";
-                jar.putNextEntry(new JarEntry(entry));
-                Files.copy(source.resolve(entry), jar);
-                jar.closeEntry();
-            }
-        }
+        writeBootstrapJar(launcherPatch);
         Path runtimePathFile = projectDirectory.resolve("build/fullpack/client-runtime.path");
         Files.createDirectories(runtimePathFile.getParent());
         Files.writeString(runtimePathFile, runtime.toString());
@@ -508,6 +621,55 @@ class FullPackModuleFunctionalTest {
         assertTrue(
             reused.getOutput()
                 .contains("prepared bootstrap launched"));
+    }
+
+    private void writeBootstrapJar(Path launcherPatch) throws IOException {
+        Files.createDirectories(launcherPatch.getParent());
+        Path source = projectDirectory.resolve("bootstrap-source");
+        Files.createDirectories(source);
+        Path main = source.resolve("MainStartOnFirstThread.java");
+        Path loader = source.resolve("RfbSystemClassLoader.java");
+        Files.writeString(
+            main,
+            """
+                package com.gtnewhorizons.retrofuturabootstrap;
+                public class MainStartOnFirstThread {
+                    public static void main(String[] args) throws Exception {
+                        Class.forName("xyz.wagyourtail.jvmdg.j18.stub.java_base.J_L_System");
+                        if (Boolean.getBoolean("fixture.prepared")) {
+                            var game = java.nio.file.Path.of(args[java.util.Arrays.asList(args).indexOf("--gameDir") + 1]);
+                            if (!game.equals(java.nio.file.Path.of("").toAbsolutePath())
+                                    || !java.nio.file.Files.readString(game.resolve("mods/qa.jar")).equals("production QA")) {
+                                throw new IllegalStateException("expected a private game directory with the prepared mod");
+                            }
+                            java.nio.file.Files.writeString(game.resolve("config/test.cfg"), game.toString());
+                            java.nio.file.Files.writeString(game.resolve("started.txt"), game.toString());
+                            var peer = java.nio.file.Path.of(System.getProperty("fixture.peer"));
+                            for (int i = 0; i < 100 && !java.nio.file.Files.exists(peer); i++) Thread.sleep(100);
+                            if (!java.nio.file.Files.exists(peer)) throw new IllegalStateException("peer did not start concurrently");
+                        }
+                        System.out.println("prepared bootstrap launched");
+                    }
+                }
+                """);
+        Files.writeString(loader, """
+            package com.gtnewhorizons.retrofuturabootstrap;
+            public class RfbSystemClassLoader extends ClassLoader {
+                public RfbSystemClassLoader(ClassLoader parent) { super(parent); }
+            }
+            """);
+        assertEquals(
+            0,
+            ToolProvider.getSystemJavaCompiler()
+                .run(null, null, null, "--release", "17", "-d", source.toString(), main.toString(), loader.toString()));
+        try (JarOutputStream jar = new JarOutputStream(Files.newOutputStream(launcherPatch))) {
+            for (String name : new String[] { "MainStartOnFirstThread", "RfbSystemClassLoader" }) {
+                String entry = "com/gtnewhorizons/retrofuturabootstrap/" + name + ".class";
+                jar.putNextEntry(new JarEntry(entry));
+                Files.copy(source.resolve(entry), jar);
+                jar.closeEntry();
+            }
+        }
     }
 
     @ParameterizedTest

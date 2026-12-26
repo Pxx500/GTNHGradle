@@ -49,6 +49,25 @@ snapshots and cleanup to the caller instead of allocating another instance.
 Clients launched with `runDir` disable the GTNH exit confirmation in their own configuration so they can shut down unattended.
 FullPack run tasks expose a `runtimeMods` file collection for additional production mod JARs.
 
+Launchers that start multiple offline clients can prepare their common inputs once:
+
+```shell
+./gradlew prepareFullPackClientLaunch -PrunDir=/absolute/path/to/template -PhorizonQaClientLaunchFile=/absolute/path/to/launch/client.json
+```
+
+Use a fresh template directory and an absolute launch file path in a new directory outside the template.
+This task exposes the same `runtimeMods` collection as `runFullPack`.
+It prepares the game files and writes the requested launch file with `javaExecutable`, `jvmArgs`,
+`classpath`, `mainClass` and `args`. The classpath and native library copies sit beside the JSON.
+
+For each client, copy the template to its own game directory.
+Start Java there with the JVM arguments, `-cp` and the classpath joined with the platform path separator,
+then the main class and game arguments. Replace the value of `--gameDir` with that client's directory.
+Set `--username`, `--uuid` and session-specific JVM arguments per client as needed.
+Use a Java argument file on Windows when the command line is too long.
+Keep the template and shared Minecraft assets available until all clients exit. The caller owns
+the client directories, processes and cleanup.
+
 ### Using this fork in a mod repository
 
 Clone this repository, then run:
