@@ -848,6 +848,50 @@ class FullPackModuleFunctionalTest {
                 .contains("BUILD SUCCESSFUL"));
     }
 
+    @Test
+    void oldRuntimeCleanupRequiresExplicitApplyAndPreservesWorlds() throws Exception {
+        setupManifestProject(0);
+        Path root = projectDirectory.resolve("fullpack-cache/runs");
+        Path project = root.resolve("OldMod")
+            .resolve("a".repeat(64))
+            .resolve("client");
+        Path old = project.resolve("b".repeat(64));
+        Path world = project.resolve("c".repeat(64));
+        Path unknown = project.resolve("other");
+        Path recentlyUsed = project.resolve("f".repeat(64));
+        Path server = root.resolve("server/000");
+        Path recent = root.resolve("server/001");
+        for (Path runtime : List.of(old, world, unknown, server, recent, recentlyUsed))
+            Files.createDirectories(runtime.resolve("mods"));
+        Files.writeString(root.resolve("server/.identity-000"), "d".repeat(64));
+        Files.writeString(root.resolve("server/.identity-001"), "e".repeat(64));
+        Path save = Files.writeString(
+            Files.createDirectories(world.resolve("saves/MyWorld"))
+                .resolve("level.dat"),
+            "save");
+        Path marker = Files.writeString(project.resolve(".last-used-" + old.getFileName()), "");
+        try (var paths = Files.walk(root)) {
+            for (Path path : paths.toList())
+                Files.setLastModifiedTime(path, java.nio.file.attribute.FileTime.fromMillis(1000));
+        }
+        Files.writeString(project.resolve(".last-used-" + recentlyUsed.getFileName()), "");
+        Files.writeString(recent.resolve("active.txt"), "recent");
+        BuildResult preview = createRunner("cleanOldFullPackRuns", "--configuration-cache").build();
+        assertTrue(
+            preview.getOutput()
+                .contains("would remove " + old));
+        assertTrue(Files.isDirectory(old));
+        assertFalse(Files.exists(project.resolve(".active-" + old.getFileName() + ".lock")));
+        createRunner("cleanOldFullPackRuns", "--apply", "--configuration-cache").build();
+        assertFalse(Files.exists(old));
+        assertFalse(Files.exists(marker));
+        assertTrue(Files.isDirectory(recentlyUsed));
+        assertFalse(Files.exists(server));
+        assertTrue(Files.isDirectory(recent));
+        assertTrue(Files.isDirectory(unknown));
+        assertEquals("save", Files.readString(save));
+    }
+
     private void setupManifestProject(int port) throws IOException {
         setupProject();
         Files.writeString(projectDirectory.resolve("local-mod.jar"), "local mod");

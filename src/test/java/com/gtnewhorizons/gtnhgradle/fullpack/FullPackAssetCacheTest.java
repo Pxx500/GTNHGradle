@@ -8,6 +8,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
@@ -76,6 +79,62 @@ class FullPackAssetCacheTest {
         assertTrue(
             error.getMessage()
                 .contains("configure fullPack.githubToken or GITHUB_TOKEN"));
+    }
+
+    @Test
+    void sweepOnlyEvictsUnusedDownloadObjects() throws Exception {
+        var cache = cache("");
+        FullPackManifest.File used = file("https://example.invalid/used", FullPackManifest.Authentication.NONE);
+        Path hit = cache.objectPath(
+            used.url()
+                .toString());
+        Path stale = cache.objectPath("https://example.invalid/stale");
+        Path recent = cache.objectPath("https://example.invalid/recent");
+        Path unrelated = stale.resolveSibling("notes");
+        Path local = temporaryDirectory.resolve("local.zip");
+        FileTime old = FileTime.from(
+            Instant.now()
+                .minus(Duration.ofDays(8)));
+        for (Path path : List.of(stale, recent, hit, unrelated, local)) {
+            Files.createDirectories(path.getParent());
+            Files.writeString(path, "data");
+            Files.setLastModifiedTime(path, old);
+        }
+        Files.setLastModifiedTime(
+            recent,
+            FileTime.from(
+                Instant.now()
+                    .minus(Duration.ofDays(6))));
+        var localAsset = new FullPackManifest.Archive(
+            local.toUri(),
+            List.of(),
+            false,
+            FullPackManifest.Authentication.NONE);
+        cache.resolveAll(List.of(used, localAsset));
+        cache.cleanExpired();
+        assertTrue(Files.notExists(stale));
+        for (Path kept : List.of(hit, recent, unrelated, local)) assertEquals("data", Files.readString(kept));
+        assertTrue(
+            Files.getLastModifiedTime(hit)
+                .toInstant()
+                .isAfter(
+                    Instant.now()
+                        .minusSeconds(60)));
+        assertEquals(
+            old.toMillis(),
+            Files.getLastModifiedTime(local)
+                .toMillis());
+
+        Files.setLastModifiedTime(recent, old);
+        cache.cleanExpired();
+        assertTrue(Files.exists(recent));
+        Files.setLastModifiedTime(
+            recent.getParent()
+                .getParent()
+                .resolve(".last-cleanup"),
+            old);
+        cache.cleanExpired();
+        assertTrue(Files.notExists(recent));
     }
 
     private FullPackAssetCache cache(String githubToken) {

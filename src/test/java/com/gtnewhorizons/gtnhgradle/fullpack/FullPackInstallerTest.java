@@ -10,9 +10,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URI;
-import java.nio.charset.StandardCharsets;
 import java.nio.channels.FileChannel;
 import java.nio.channels.FileLock;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -22,8 +22,8 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
-import java.util.concurrent.Executors;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -139,7 +139,7 @@ class FullPackInstallerTest {
         Files.createDirectories(first.resolve("saves/MyWorld"));
         Files.writeString(first.resolve("saves/MyWorld/level.dat"), "world data");
         Files.setLastModifiedTime(
-            lastUsedPath(first),
+            FullPackCacheCleanup.lastUsed(first),
             FileTime.from(
                 Instant.now()
                     .minus(Duration.ofHours(25))));
@@ -168,7 +168,7 @@ class FullPackInstallerTest {
         Files.createDirectories(old.resolve("saves/MyWorld"));
         Files.writeString(old.resolve("saves/MyWorld/level.dat"), "old world");
         Files.setLastModifiedTime(
-            lastUsedPath(old),
+            FullPackCacheCleanup.lastUsed(old),
             FileTime.from(
                 Instant.now()
                     .minus(Duration.ofHours(25))));
@@ -481,7 +481,7 @@ class FullPackInstallerTest {
         Path localJar = Files.write(temporaryDirectory.resolve("mod.jar"), bytes("first"));
         FullPackInstaller installer = installer(temporaryDirectory.resolve("fullpack"));
         Path firstRuntime = installer.prepare(manifest, "CurrentMod", localJar);
-        Path lastUsed = lastUsedPath(firstRuntime);
+        Path lastUsed = FullPackCacheCleanup.lastUsed(firstRuntime);
         Files.writeString(lastUsed, "");
         Files.setLastModifiedTime(
             lastUsed,
@@ -513,7 +513,7 @@ class FullPackInstallerTest {
         Path localJar = Files.write(temporaryDirectory.resolve("mod.jar"), bytes("first"));
         FullPackInstaller installer = installer(temporaryDirectory.resolve("fullpack"));
         Path firstRuntime = installer.prepare(manifest, "CurrentMod", localJar);
-        Path lastUsed = lastUsedPath(firstRuntime);
+        Path lastUsed = FullPackCacheCleanup.lastUsed(firstRuntime);
         Files.setLastModifiedTime(
             lastUsed,
             FileTime.from(
@@ -563,7 +563,7 @@ class FullPackInstallerTest {
         lease.register(temporaryDirectory.resolve("client.path"), prepared);
         assertEquals(runtime, lease.runtime(temporaryDirectory.resolve("client.path")));
         Files.setLastModifiedTime(
-            lastUsedPath(runtime),
+            FullPackCacheCleanup.lastUsed(runtime),
             FileTime.from(
                 Instant.now()
                     .minus(Duration.ofHours(25))));
@@ -573,7 +573,7 @@ class FullPackInstallerTest {
 
         assertTrue(Files.isDirectory(runtime));
         assertTrue(
-            Files.getLastModifiedTime(lastUsedPath(runtime))
+            Files.getLastModifiedTime(FullPackCacheCleanup.lastUsed(runtime))
                 .toInstant()
                 .isAfter(
                     Instant.now()
@@ -581,13 +581,15 @@ class FullPackInstallerTest {
     }
 
     @Test
-    void clientCleanupDoesNotRemoveServerRuntimeOrSharedCache() throws Exception {
+    void cleanupKeepsServersWithWorldsAndUnrelatedCacheFiles() throws Exception {
         FullPackManifest manifest = manifest("same-digest", List.of(), List.of(), Map.of());
         Path localJar = Files.write(temporaryDirectory.resolve("mod.jar"), bytes("first"));
         Path cacheRoot = temporaryDirectory.resolve("fullpack");
         FullPackInstaller installer = installer(cacheRoot);
         Path serverRuntime = installer.prepare(manifest, "CurrentMod", localJar, List.of(), "server");
-        Path serverLastUsed = serverRuntime.resolveSibling(".last-used-" + serverRuntime.getFileName());
+        Files.createDirectories(serverRuntime.resolve("World"));
+        Files.writeString(serverRuntime.resolve("World/level.dat"), "save");
+        Path serverLastUsed = FullPackCacheCleanup.lastUsed(serverRuntime);
         Files.writeString(serverLastUsed, "");
         Files.setLastModifiedTime(
             serverLastUsed,
@@ -786,6 +788,128 @@ class FullPackInstallerTest {
         assertEquals("rebuilt", Files.readString(runtime.resolve("mods/Mod.jar")));
     }
 
+    @Test
+    void eitherSideRetiresIdleInstallationsButNeverAnActiveServer() throws Exception {
+        var manifest = manifest("pack", List.of(), List.of(), Map.of());
+        Path jar = Files.writeString(temporaryDirectory.resolve("mod.jar"), "local");
+        var installer = installer(temporaryDirectory.resolve("cache"));
+        var old = FileTime.from(
+            Instant.now()
+                .minus(Duration.ofHours(25)));
+        Path server;
+        try (
+            var running = installer.prepareLeased(manifest, "Mod", jar, List.of(), "server", false, null, null, null)) {
+            server = running.directory();
+            Files.setLastModifiedTime(FullPackCacheCleanup.lastUsed(server), old);
+            installer.prepare(manifest, "AnotherMod", jar);
+            assertTrue(Files.isRegularFile(server.resolve("mods/Mod.jar")));
+        }
+        assertTrue(
+            Files.getLastModifiedTime(FullPackCacheCleanup.lastUsed(server))
+                .toInstant()
+                .isAfter(
+                    Instant.now()
+                        .minusSeconds(60)));
+        Path client = installer.prepare(manifest, "Mod", jar);
+        Files.setLastModifiedTime(FullPackCacheCleanup.lastUsed(server), old);
+        Files.setLastModifiedTime(FullPackCacheCleanup.lastUsed(client), old);
+        installer.prepare(manifest, "AnotherMod", jar, List.of(), "server");
+        for (Path expired : List.of(client, server)) {
+            assertFalse(Files.exists(expired));
+            assertFalse(Files.exists(FullPackCacheCleanup.lastUsed(expired)));
+        }
+        assertEquals(server, installer.prepare(manifest, "Mod", jar, List.of(), "server"));
+        assertEquals("local", Files.readString(server.resolve("mods/Mod.jar")));
+    }
+
+    @Test
+    void serversKeepCustomWorldsBackupsAndLinkedDirectories() throws Exception {
+        var manifest = manifest("pack", List.of(), List.of(), Map.of());
+        Path jar = Files.writeString(temporaryDirectory.resolve("mod.jar"), "local");
+        var installer = installer(temporaryDirectory.resolve("cache"));
+        Path outside = Files.createDirectories(temporaryDirectory.resolve("outside"));
+        Path data = Files.writeString(outside.resolve("important.txt"), "keep");
+        for (String folder : List.of("Custom", "backups", "linked", "other/dimension")) {
+            Path server = installer.prepare(manifest, folder, jar, List.of(), "server");
+            Path properties = Files.writeString(server.resolve("server.properties"), "level-name=Custom");
+            Files.setLastModifiedTime(properties, FileTime.fromMillis(1000));
+            if (folder.equals("linked")) FullPackInstaller.connectDirectory(server.resolve(folder), outside);
+            else Files.createDirectories(server.resolve(folder));
+            if (folder.contains("/")) Files.writeString(
+                server.resolve(folder)
+                    .resolve("level.dat"),
+                "save");
+            Files.setLastModifiedTime(
+                FullPackCacheCleanup.lastUsed(server),
+                FileTime.from(
+                    Instant.now()
+                        .minus(Duration.ofDays(2))));
+            installer.prepare(manifest, "trigger", jar);
+            assertTrue(Files.isDirectory(server.resolve(folder)));
+            assertEquals("keep", Files.readString(data));
+            if (folder.equals("linked")) Files.delete(server.resolve(folder));
+        }
+    }
+
+    @Test
+    void cleanupKeepsServerSettingsEditedAfterInstallationAndUnknownDirectories() throws Exception {
+        Path jar = Files.writeString(temporaryDirectory.resolve("mod.jar"), "local");
+        var installer = installer(temporaryDirectory.resolve("cache"));
+        var pack = manifest("pack", List.of(), List.of(), Map.of("server.properties", "motd=default"));
+        Path server = installer.prepare(pack, "Mod", jar, List.of(), "server");
+        Path unknown = Files.createDirectories(server.resolveSibling("xyz"));
+        Path edited = Files.writeString(server.resolve("server.properties"), "motd=mine");
+        FileTime old = FileTime.fromMillis(1000);
+        Files.setLastModifiedTime(server.resolve(".gtnh/prepared"), old);
+        Files.setLastModifiedTime(FullPackCacheCleanup.lastUsed(server), old);
+        Files.setLastModifiedTime(Files.writeString(FullPackCacheCleanup.lastUsed(unknown), ""), old);
+        installer.prepare(pack, "trigger", jar);
+        assertEquals("motd=mine", Files.readString(edited));
+        assertTrue(Files.isDirectory(unknown));
+    }
+
+    @Test
+    void oldRunCleanupSkipsHeldPreparationLocksAndEditedFiles() throws Exception {
+        Path server = Files.createDirectories(temporaryDirectory.resolve("runs/server/000"));
+        Path mods = Files.createDirectories(server.resolve("mods"));
+        Path properties = Files.writeString(server.resolve("server.properties"), "motd=mine");
+        Files.writeString(server.resolveSibling(".identity-000"), "a".repeat(64));
+        FileTime old = FileTime.fromMillis(1000);
+        Files.setLastModifiedTime(server, old);
+        Files.setLastModifiedTime(mods, old);
+        Files.setLastModifiedTime(properties, FileTime.fromMillis(5000));
+        FullPackCacheCleanup.cleanOldRuns(temporaryDirectory, true, ignored -> {});
+        assertTrue(Files.exists(properties));
+        Files.setLastModifiedTime(properties, old);
+        try (
+            var channel = FileChannel
+                .open(server.resolveSibling(".prepare-000.lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+            var lock = channel.lock()) {
+            FullPackCacheCleanup.cleanOldRuns(temporaryDirectory, true, ignored -> {});
+            assertTrue(Files.exists(properties));
+        }
+        FullPackCacheCleanup.cleanOldRuns(temporaryDirectory, true, ignored -> {});
+        assertFalse(Files.exists(server));
+    }
+
+    @Test
+    void expiredClientRemovesOnlyTheLinkToPersistentSaves() throws Exception {
+        Path jar = Files.writeString(temporaryDirectory.resolve("mod.jar"), "local");
+        var installer = installer(temporaryDirectory.resolve("cache"));
+        var manifest = manifest("pack", List.of(), List.of(), Map.of());
+        Path saves = temporaryDirectory.resolve("saves");
+        Path client = installer.prepare(manifest, "Mod", jar, List.of(), "client", false, null, saves);
+        Path data = Files.writeString(saves.resolve("world.txt"), "world");
+        Files.setLastModifiedTime(
+            FullPackCacheCleanup.lastUsed(client),
+            FileTime.from(
+                Instant.now()
+                    .minus(Duration.ofDays(2))));
+        installer.prepare(manifest, "trigger", jar);
+        assertFalse(Files.exists(client));
+        assertEquals("world", Files.readString(data));
+    }
+
     private static FullPackManifest manifest(String digest, List<FullPackManifest.File> files,
         List<FullPackManifest.Archive> archives, Map<String, String> textFiles) {
         return new FullPackManifest(digest, files, archives, textFiles);
@@ -839,7 +963,4 @@ class FullPackInstallerTest {
         return value.getBytes(StandardCharsets.UTF_8);
     }
 
-    private static Path lastUsedPath(Path runtime) {
-        return runtime.resolveSibling(".last-used-" + runtime.getFileName());
-    }
 }

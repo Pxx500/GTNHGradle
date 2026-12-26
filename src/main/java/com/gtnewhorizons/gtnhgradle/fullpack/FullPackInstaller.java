@@ -13,10 +13,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
-import java.time.Duration;
-import java.time.Instant;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -32,10 +29,6 @@ import de.undercouch.gradle.tasks.download.DownloadAction;
 
 /** Prepares an isolated client or server installation for the lifetime of a launch. */
 public final class FullPackInstaller {
-
-    private static final Duration CLIENT_RUNTIME_RETENTION = Duration.ofHours(24);
-    private static final int CLIENT_METADATA_DEPTH = 2;
-    private static final String LAST_USED_PREFIX = ".last-used-";
 
     private final Path root;
     private final FullPackAssetCache assetCache;
@@ -121,13 +114,13 @@ public final class FullPackInstaller {
         }
     }
 
-    record PreparedRuntime(Path directory, FileChannel channel, boolean client) implements Closeable {
+    record PreparedRuntime(Path directory, FileChannel channel) implements Closeable {
 
         @Override
         public void close() throws IOException {
             if (channel == null || !channel.isOpen()) return;
             try (channel) {
-                if (client) recordLastUsed(directory);
+                FullPackCacheCleanup.recordLastUsed(directory);
             }
         }
     }
@@ -161,7 +154,7 @@ public final class FullPackInstaller {
                 applyClientOptionsOverrides(runtime, clientOptionsOverrides);
                 MinecraftRuns.disableExitConfirmation(runtime);
             }
-            return new PreparedRuntime(runtime, null, client);
+            return new PreparedRuntime(runtime, null);
         }
         final String identity = FullPackAssetCache.sha256(
             currentOwner.length() + ":"
@@ -189,8 +182,7 @@ public final class FullPackInstaller {
                     continue;
                 }
                 if (cleanRuntime) {
-                    if (client) deleteClientRuntime(runtime);
-                    else deleteRuntime(runtime);
+                    FullPackCacheCleanup.deleteRuntime(runtime, client);
                 }
                 Files.createDirectories(runtime);
                 Path prepared = runtime.resolve(".gtnh/prepared");
@@ -204,10 +196,11 @@ public final class FullPackInstaller {
                 if (client) {
                     if (savesDirectory != null) connectDirectory(runtime.resolve("saves"), savesDirectory);
                     applyClientOptionsOverrides(runtime, clientOptionsOverrides);
-                    recordLastUsed(runtime);
-                    cleanupExpiredClients(runsRoot, runtime);
                 }
-                return new PreparedRuntime(runtime, channel, client);
+                FullPackCacheCleanup.recordLastUsed(runtime);
+                FullPackCacheCleanup.cleanExpired(runsRoot, runtime);
+                assetCache.cleanExpired();
+                return new PreparedRuntime(runtime, channel);
             } catch (IOException | RuntimeException | Error failure) {
                 try (channel) {
                     throw failure;
@@ -253,74 +246,7 @@ public final class FullPackInstaller {
         }
     }
 
-    static Path lastUsedPath(Path runtime) {
-        return runtime.resolveSibling(LAST_USED_PREFIX + runtime.getFileName());
-    }
-
-    static void recordLastUsed(Path runtime) throws IOException {
-        Files.writeString(
-            lastUsedPath(runtime),
-            "",
-            StandardCharsets.UTF_8,
-            StandardOpenOption.CREATE,
-            StandardOpenOption.TRUNCATE_EXISTING);
-    }
-
-    private static void cleanupExpiredClients(Path runsRoot, Path currentRuntime) {
-        final Instant cutoff = Instant.now()
-            .minus(CLIENT_RUNTIME_RETENTION);
-        try (var paths = Files.find(
-            runsRoot,
-            CLIENT_METADATA_DEPTH,
-            (path, attributes) -> attributes.isRegularFile() && path.getFileName()
-                .toString()
-                .startsWith(LAST_USED_PREFIX))) {
-            for (Path lastUsed : paths.toList()) {
-                cleanupExpiredClient(lastUsed, currentRuntime, cutoff);
-            }
-        } catch (IOException ignored) {
-            // Cleanup is retried by the next client preparation.
-        }
-    }
-
-    private static void cleanupExpiredClient(Path lastUsed, Path currentRuntime, Instant cutoff) {
-        final String fileName = lastUsed.getFileName()
-            .toString();
-        final String runtimeDigest = fileName.substring(LAST_USED_PREFIX.length());
-        if (!runtimeDigest.matches("[0-9a-z]{3}") || !lastUsed.getParent()
-            .endsWith("client")) {
-            return;
-        }
-        final Path runtime = lastUsed.resolveSibling(runtimeDigest);
-        try {
-            if (runtime.equals(currentRuntime) || !Files.getLastModifiedTime(lastUsed)
-                .toInstant()
-                .isBefore(cutoff)) {
-                return;
-            }
-            if (!Files.isDirectory(runtime)) {
-                Files.deleteIfExists(lastUsed);
-                return;
-            }
-            final Path leaseFile = FullPackRuntimeLeaseService.leasePath(runtime);
-            try (
-                FileChannel channel = FileChannel
-                    .open(leaseFile, StandardOpenOption.CREATE, StandardOpenOption.READ, StandardOpenOption.WRITE);
-                var lease = tryExclusiveLock(channel)) {
-                if (lease == null || !Files.getLastModifiedTime(lastUsed)
-                    .toInstant()
-                    .isBefore(cutoff)) {
-                    return;
-                }
-                deleteClientRuntime(runtime);
-                Files.deleteIfExists(lastUsed);
-            }
-        } catch (IOException ignored) {
-            // Cleanup is retried by the next client preparation.
-        }
-    }
-
-    private static java.nio.channels.FileLock tryExclusiveLock(FileChannel channel) throws IOException {
+    static java.nio.channels.FileLock tryExclusiveLock(FileChannel channel) throws IOException {
         try {
             return channel.tryLock();
         } catch (OverlappingFileLockException ignored) {
@@ -384,6 +310,8 @@ public final class FullPackInstaller {
                 overlays.stream()
                     .map(FullPackDependencyOverlayPlanner.Overlay::manifestPath)
                     .toList());
+            // Cleanup uses the original installation time to recognize edited server files
+            if (Files.exists(prepared)) Files.setLastModifiedTime(tmp, Files.getLastModifiedTime(prepared));
             Files.move(tmp, prepared, StandardCopyOption.REPLACE_EXISTING);
         } finally {
             Files.deleteIfExists(tmp);
@@ -434,24 +362,6 @@ public final class FullPackInstaller {
             Files.move(tmp, destination, StandardCopyOption.REPLACE_EXISTING);
         } finally {
             Files.deleteIfExists(tmp);
-        }
-    }
-
-    private static void deleteClientRuntime(Path runtime) throws IOException {
-        // Remove the connection, not the checkout's worlds. A nonempty real saves directory stops cleanup.
-        Files.deleteIfExists(runtime.resolve("saves"));
-        deleteRuntime(runtime);
-    }
-
-    private static void deleteRuntime(Path runtime) throws IOException {
-        if (!Files.exists(runtime)) {
-            return;
-        }
-        try (var paths = Files.walk(runtime)) {
-            for (Path path : paths.sorted(Comparator.reverseOrder())
-                .toList()) {
-                Files.delete(path);
-            }
         }
     }
 

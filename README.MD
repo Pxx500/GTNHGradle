@@ -44,7 +44,20 @@ On the first client run, GTNHGradle creates `<GRADLE_USER_HOME>/gtnh/fullpack/op
 GUI scale 2, music at 10%, weather at 0%, and master volume at 50%. Edit or remove lines in that file to choose
 which settings `runFullPack` applies at each start. Other options stay as they are.
 `runFullPackServer` likewise runs `prepareFullPackServer`; it does not accept Minecraft's EULA for you.
-Set `fullPack.cleanServerRuntime` to `true` for automated runs that need a fresh server directory. Normal runs keep the EULA, world, and server configuration.
+Set `fullPack.cleanServerRuntime` to `true` for automated runs that need a fresh server directory. Normal runs reuse the EULA, world, and server configuration.
+
+Each standard FullPack preparation checks both client and server installations. An idle installation can be
+removed 24 hours after its last use. Running builds hold a lock and refresh the timestamp when they finish.
+Cleanup skips worlds, backups, screenshots and unrecognized links. It detaches the client saves link without
+deleting the checkout's worlds. Servers are retained if any file outside `mods` was modified after installation.
+At most once a day, the installer removes shared downloads it hasn't accessed for more than seven days.
+Reusing an installed pack may not read the downloads. Missing assets are downloaded again when needed.
+
+Project-based installations and older servers without usage timestamps require a separate check. Close games and builds using older
+plugin versions, then run `./gradlew cleanOldFullPackRuns` to preview candidates across the shared cache.
+The task skips recently modified installations and checks for game data. For older packs it estimates installation
+time from the `mods` directory. Review the paths and back up any custom files before running
+`./gradlew cleanOldFullPackRuns --apply`, which rechecks the cache and deletes eligible installations.
 
 Launchers can pass `-PrunDir=<absolute game directory>` to select their own runtime directory.
 FullPack prepares the pack directly in that new or empty directory, without linking the checkout's saves.

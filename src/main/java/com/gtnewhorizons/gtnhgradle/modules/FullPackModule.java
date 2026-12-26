@@ -35,6 +35,7 @@ import org.jetbrains.annotations.NotNull;
 import com.gtnewhorizons.gtnhgradle.GTNHGradlePlugin;
 import com.gtnewhorizons.gtnhgradle.GTNHModule;
 import com.gtnewhorizons.gtnhgradle.PropertiesConfiguration;
+import com.gtnewhorizons.gtnhgradle.fullpack.CleanOldFullPackRunsTask;
 import com.gtnewhorizons.gtnhgradle.fullpack.FullPackExtension;
 import com.gtnewhorizons.gtnhgradle.fullpack.FullPackRuntimeLeaseService;
 import com.gtnewhorizons.gtnhgradle.fullpack.PrepareFullPackClientLaunchTask;
@@ -140,6 +141,12 @@ public class FullPackModule implements GTNHModule {
                     .getArtifacts()));
 
         final TaskContainer tasks = project.getTasks();
+        tasks.register("cleanOldFullPackRuns", CleanOldFullPackRunsTask.class, task -> {
+            task.setGroup("GTNH Buildscript");
+            task.setDescription("Lists old FullPack installations eligible for removal. Use --apply to delete them");
+            task.getCacheDirectory()
+                .set(extension.getCacheDirectory());
+        });
         final File clientRuntimePathFile = project.getLayout()
             .getBuildDirectory()
             .file("fullpack/client-runtime.path")

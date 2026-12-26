@@ -3,20 +3,31 @@ package com.gtnewhorizons.gtnhgradle.fullpack;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.URI;
+import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
+import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
+import java.util.regex.Pattern;
 
 import de.undercouch.gradle.tasks.download.DownloadAction;
 
 /** Resolves local assets and caches remote assets by URL. */
 public final class FullPackAssetCache {
 
+    private static final Duration RETENTION = Duration.ofDays(7);
+    private static final Pattern SHARD = Pattern.compile("[0-9a-f]{2}");
+    private static final Pattern OBJECT = Pattern.compile("[0-9a-f]{62}");
     private static final int HASH_BUFFER_SIZE = 8192;
 
     private final Path root;
@@ -41,17 +52,13 @@ public final class FullPackAssetCache {
             return List.of();
         }
 
-        final List<? extends FullPackManifest.Asset> missingAssets = assets.stream()
+        final var remote = assets.stream()
             .filter(
                 asset -> !"file".equalsIgnoreCase(
                     asset.url()
                         .getScheme()))
-            .filter(
-                asset -> !Files.isRegularFile(
-                    objectPath(
-                        asset.url()
-                            .toString())))
             .toList();
+        final List<? extends FullPackManifest.Asset> missingAssets = remote.isEmpty() ? List.of() : missing(remote);
         final List<? extends FullPackManifest.Asset> githubAssets = missingAssets.stream()
             .filter(asset -> asset.authentication() == FullPackManifest.Authentication.GITHUB)
             .toList();
@@ -86,6 +93,90 @@ public final class FullPackAssetCache {
                                 asset.url()
                                     .toString()))
             .toList();
+    }
+
+    // Serialize the lookup and timestamp refresh with eviction, never the network download
+    private List<? extends FullPackManifest.Asset> missing(List<? extends FullPackManifest.Asset> remote) {
+        try {
+            Files.createDirectories(root);
+            synchronized (FullPackAssetCache.class) {
+                try (FileChannel channel = maintenanceChannel(); var ignored = channel.lock()) {
+                    FileTime now = FileTime.from(Instant.now());
+                    var missing = new ArrayList<FullPackManifest.Asset>();
+                    for (var asset : remote) {
+                        Path object = objectPath(
+                            asset.url()
+                                .toString());
+                        if (Files.isRegularFile(object, LinkOption.NOFOLLOW_LINKS)) {
+                            Files.setLastModifiedTime(object, now);
+                        } else {
+                            missing.add(asset);
+                        }
+                    }
+                    return missing;
+                }
+            }
+        } catch (IOException e) {
+            throw new UncheckedIOException("Failed to check cached full-pack assets", e);
+        }
+    }
+
+    private FileChannel maintenanceChannel() throws IOException {
+        return FileChannel.open(
+            root.resolve(".objects.lock"),
+            StandardOpenOption.CREATE,
+            StandardOpenOption.WRITE,
+            LinkOption.NOFOLLOW_LINKS);
+    }
+
+    void cleanExpired() {
+        Path objects = root.resolve("objects/sha256");
+        if (!FullPackCacheCleanup.directory(root.resolve("objects")) || !FullPackCacheCleanup.directory(objects))
+            return;
+        Instant now = Instant.now();
+        Path sweep = objects.resolve(".last-cleanup");
+        synchronized (FullPackAssetCache.class) {
+            try (FileChannel channel = maintenanceChannel(); var lock = FullPackInstaller.tryExclusiveLock(channel)) {
+                if (lock == null || (Files.exists(sweep, LinkOption.NOFOLLOW_LINKS)
+                    && Files.getLastModifiedTime(sweep, LinkOption.NOFOLLOW_LINKS)
+                        .toInstant()
+                        .isAfter(now.minus(Duration.ofHours(24)))))
+                    return;
+                evictUnusedObjects(objects, now.minus(RETENTION));
+                Files.writeString(
+                    sweep,
+                    "",
+                    StandardOpenOption.CREATE,
+                    StandardOpenOption.TRUNCATE_EXISTING,
+                    LinkOption.NOFOLLOW_LINKS);
+            } catch (IOException | java.nio.file.DirectoryIteratorException ignored) {
+                // A failed sweep can be retried on the next launch
+            }
+        }
+    }
+
+    private static void evictUnusedObjects(Path objects, Instant cutoff) throws IOException {
+        try (var shards = Files.newDirectoryStream(objects, "??")) {
+            for (Path shard : shards) {
+                if (!SHARD.matcher(
+                    shard.getFileName()
+                        .toString())
+                    .matches() || !FullPackCacheCleanup.directory(shard)) continue;
+                try (var entries = Files.newDirectoryStream(shard)) {
+                    for (Path file : entries) {
+                        if (OBJECT.matcher(
+                            file.getFileName()
+                                .toString())
+                            .matches() && Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
+                            && Files.getLastModifiedTime(file, LinkOption.NOFOLLOW_LINKS)
+                                .toInstant()
+                                .isBefore(cutoff)) {
+                            Files.deleteIfExists(file);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     private void download(List<? extends FullPackManifest.Asset> assets, Map<String, String> headers,
@@ -125,6 +216,8 @@ public final class FullPackAssetCache {
             download.tempAndMove(true);
             download.execute()
                 .get();
+            FileTime now = FileTime.from(Instant.now());
+            for (URI url : urls) Files.setLastModifiedTime(objectPath(url.toString()), now);
         } catch (InterruptedException e) {
             Thread.currentThread()
                 .interrupt();
