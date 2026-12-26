@@ -35,15 +35,6 @@ public abstract class PrepareFullPackClientLaunchTask extends RunMinecraftTask {
         super(Distribution.CLIENT, gradle);
     }
 
-    @Inject
-    protected abstract FileSystemOperations getFileSystemOperations();
-
-    @Internal
-    public abstract DirectoryProperty getSourceNatives();
-
-    @Internal
-    public abstract RegularFileProperty getLaunchFile();
-
     @Override
     @TaskAction
     public void exec() {
@@ -106,4 +97,13 @@ public abstract class PrepareFullPackClientLaunchTask extends RunMinecraftTask {
             copy.into(target);
         });
     }
+
+    @Inject
+    protected abstract FileSystemOperations getFileSystemOperations();
+
+    @Internal
+    public abstract DirectoryProperty getSourceNatives();
+
+    @Internal
+    public abstract RegularFileProperty getLaunchFile();
 }

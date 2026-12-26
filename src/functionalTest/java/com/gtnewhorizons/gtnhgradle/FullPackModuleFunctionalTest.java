@@ -65,7 +65,9 @@ class FullPackModuleFunctionalTest {
         writeBootstrapJar(patch);
         Files.writeString(projectDirectory.resolve("qa.jar"), "production QA");
         Files.writeString(projectDirectory.resolve("local-manifest.json"), """
-            {"version":1,"files":[{"path":".gtnh/launcher/lwjgl3ify-forgePatches.jar","url":"%s"}],
+            {"version":1,"files":[{"path":".gtnh/launcher/lwjgl3ify-forgePatches.jar","url":"%1$s"},
+                                  {"path":"falsepattern/early.jar","url":"%1$s"},
+                                  {"path":"falsepattern/nested/ignored.jar","url":"%1$s"}],
              "textFiles":{"config/test.cfg":"initial"}}
             """.formatted(patch.toUri()));
         Files.writeString(projectDirectory.resolve("build.gradle.kts"), """
@@ -87,6 +89,16 @@ class FullPackModuleFunctionalTest {
         var plan = JsonParser.parseString(Files.readString(descriptor))
             .getAsJsonObject();
         assertFalse(Files.exists(template.resolve(".gtnh/launch")));
+        var classpath = plan.getAsJsonArray("classpath")
+            .asList()
+            .stream()
+            .map(
+                entry -> Path.of(entry.getAsString())
+                    .getFileName()
+                    .toString())
+            .toList();
+        assertTrue(classpath.contains("early.jar"));
+        assertFalse(classpath.contains("ignored.jar"));
         assertTrue(Files.isDirectory(descriptor.resolveSibling("natives")));
         plan.getAsJsonArray("classpath")
             .forEach(

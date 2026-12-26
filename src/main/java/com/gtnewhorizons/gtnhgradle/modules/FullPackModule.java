@@ -290,13 +290,10 @@ public class FullPackModule implements GTNHModule {
                 if (!launcherPatch.isFile()) {
                     throw new GradleException("Prepared full-pack runtime is missing " + launcherPatch);
                 }
-                final File earlyDependenciesDirectory = new File(preparedRuntime, "falsepattern");
-                final File[] earlyDependencies = earlyDependenciesDirectory.isDirectory()
-                    ? earlyDependenciesDirectory.listFiles(
-                        file -> file.isFile() && file.getName()
-                            .endsWith(".jar"))
-                    : new File[0];
-                runTask.classpath((Object[]) earlyDependencies);
+                runTask.classpath(
+                    earlyDependencies(
+                        preparedRuntime.toPath()
+                            .resolve("falsepattern")));
                 launcherClasspath.setFrom(launcherPatch);
                 runTask.setClasspath(launcherClasspath.plus(runTask.getClasspath()));
                 runTask.setWorkingDir(preparedRuntime);
@@ -367,6 +364,20 @@ public class FullPackModule implements GTNHModule {
                     runTask.setWorkingDir(preparedRuntime);
                 });
             });
+    }
+
+    private static List<Path> earlyDependencies(Path directory) {
+        if (Files.notExists(directory)) return List.of();
+        try (var entries = Files.list(directory)) {
+            return entries.filter(
+                path -> path.getFileName()
+                    .toString()
+                    .endsWith(".jar"))
+                .filter(Files::isRegularFile)
+                .toList();
+        } catch (IOException e) {
+            throw new UncheckedIOException("Failed to read early dependencies from " + directory, e);
+        }
     }
 
     private static File readRuntimeDirectory(File runtimePathFile) {
