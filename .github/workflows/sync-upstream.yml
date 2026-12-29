@@ -65,9 +65,10 @@ jobs:
               fi
             fi
 
+            # Resolve unmerged index entries first so restore can remove workflows deleted by the fork.
+            git add -u -- .github/workflows
             # GITHUB_TOKEN cannot update workflow files. Keep this fork's versions.
             git restore --source=origin/master --staged --worktree -- .github/workflows
-            git add .github/workflows
             git commit --no-edit
           fi
           git push origin sync/upstream-master
