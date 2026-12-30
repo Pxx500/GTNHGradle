@@ -28,8 +28,22 @@ Or start a full dedicated server with:
 ./gradlew runFullPackServer
 ```
 
+FullPack uses Java 17 by default. To select JetBrains Runtime 17, 21 or 25, pass `-PfullPackJbr=<version>`
+to either task or to `prepareFullPackClientLaunch`. For structural class redefinition on JBR 25, run
+
+```shell
+./gradlew runFullPack -PfullPackJbr=25 --mcJvmArgs=-XX:+AllowEnhancedClassRedefinition
+./gradlew runFullPackServer -PfullPackJbr=25 --mcJvmArgs=-XX:+AllowEnhancedClassRedefinition
+```
+
+The selection affects the game JVM only. It leaves `runtimeMods` and `-PrunDir` unchanged.
+
 `runFullPack` runs `prepareFullPackClient` automatically. Downloaded files are shared between projects under
 `<GRADLE_USER_HOME>/caches/gtnh/fullpack`.
+Each game directory has private copies of installed files so changes cannot affect the shared downloads.
+Each checkout reuses an idle installation for the same manifest and side. Rebuilding the mod updates its JAR
+and local dependencies in place. A concurrent launch gets a separate installation while the first is busy.
+Server installations have independent worlds. The next ordinary launch uses the first available installation.
 Client worlds are stored in `run/fullpack/saves` in the current checkout and shared between its full-pack runs.
 Don't open the same world in two clients at once.
 Manifest downloads make up to five attempts with complete-download deadlines of
@@ -40,7 +54,20 @@ On the first client run, GTNHGradle creates `<GRADLE_USER_HOME>/gtnh/fullpack/op
 GUI scale 2, music at 10%, weather at 0%, and master volume at 50%. Edit or remove lines in that file to choose
 which settings `runFullPack` applies at each start. Other options stay as they are.
 `runFullPackServer` likewise runs `prepareFullPackServer`; it does not accept Minecraft's EULA for you.
-Set `fullPack.cleanServerRuntime` to `true` for automated runs that need a fresh server directory. Normal runs keep the EULA, world, and server configuration.
+Set `fullPack.cleanServerRuntime` to `true` for automated runs that need a fresh server directory. Normal runs reuse the EULA, world, and server configuration.
+
+Each standard FullPack preparation checks both client and server installations. An idle installation can be
+removed 24 hours after its last use. Running builds hold a lock and refresh the timestamp when they finish.
+Cleanup skips worlds, backups, screenshots and unrecognized links. It detaches the client saves link without
+deleting the checkout's worlds. Servers are retained if any file outside `mods` was modified after installation.
+At most once a day, the installer removes shared downloads it hasn't accessed for more than seven days.
+Reusing an installed pack may not read the downloads. Missing assets are downloaded again when needed.
+
+Project-based installations and older servers without usage timestamps require a separate check. Close games and builds using older
+plugin versions, then run `./gradlew cleanOldFullPackRuns` to preview candidates across the shared cache.
+The task skips recently modified installations and checks for game data. For older packs it estimates installation
+time from the `mods` directory. Review the paths and back up any custom files before running
+`./gradlew cleanOldFullPackRuns --apply`, which rechecks the cache and deletes eligible installations.
 
 Launchers can pass `-PrunDir=<absolute game directory>` to select their own runtime directory.
 FullPack prepares the pack directly in that new or empty directory, without linking the checkout's saves.
@@ -76,7 +103,7 @@ Clone this repository, then run:
 .\install-local-fork.ps1
 ```
 
-The installer publishes the checked-out commit to `<GRADLE_USER_HOME>/pxx500-gtnhgradle` and makes every local project using GTNHGradle use that version without changing their files. Run it again after updating the clone. It requires a clean checkout. Delete the installed file shown by the command to disable it.
+The installer publishes the checked-out commit to `<GRADLE_USER_HOME>/pxx500-gtnhgradle` and makes every local project using GTNHGradle use that version without changing their files. Run it again after updating the clone. The checkout must be clean and include the currently installed commit. If the installer cannot verify that history, fetch or integrate the active revision before retrying. The previous init script is saved beside the active file with a `.backup` suffix.
 
 To test uncommitted fork changes in a mod, set `PXX500_GTNHGRADLE_PATH` to the fork checkout for that build. Gradle then compiles the fork as an included build with the Gradle version of the mod, which must be 9.7 or newer. Do not run several such builds of the same checkout at once, because they share its build directory.
 

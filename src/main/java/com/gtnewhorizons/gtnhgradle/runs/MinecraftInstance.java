@@ -124,7 +124,7 @@ public final class MinecraftInstance implements Closeable {
         }
     }
 
-    private static Path serverWorld(Path sourceGame) throws IOException {
+    public static Path serverWorld(Path sourceGame) throws IOException {
         Properties properties = new Properties();
         Path file = sourceGame.resolve("server.properties");
         if (Files.isRegularFile(file)) {
@@ -234,7 +234,7 @@ public final class MinecraftInstance implements Closeable {
         }
     }
 
-    private static void delete(Path directory) throws IOException {
+    public static void delete(Path directory) throws IOException {
         Files.walkFileTree(directory, new SimpleFileVisitor<>() {
 
             @Override

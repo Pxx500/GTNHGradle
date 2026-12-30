@@ -10,33 +10,35 @@ $repository = Join-Path $gradleHome "pxx500-gtnhgradle"
 $initDirectory = Join-Path $gradleHome "init.d"
 $initScript = Join-Path $initDirectory "pxx500-gtnhgradle.gradle"
 
-# A published version is never rebuilt, so it must identify exactly one commit
-if (git -C $forkPath status --porcelain) {
-    throw "Commit or stash local changes before installing the fork."
-}
-$version = git -C $forkPath describe --tags --always --first-parent
-if ($LASTEXITCODE -ne 0) {
-    throw "Could not determine the fork version."
+function Get-CleanForkVersion {
+    $changes = git -C $forkPath status --porcelain
+    if ($LASTEXITCODE -ne 0 -or $changes) {
+        throw "The fork must be a clean Git checkout."
+    }
+    $version = git -C $forkPath describe --tags --always --first-parent
+    if ($LASTEXITCODE -ne 0) {
+        throw "Could not determine the fork version."
+    }
+    return $version
 }
 
-# Created only after publishing succeeds
-$completeMarker = Join-Path $repository "$version.complete"
-if (-not (Test-Path -LiteralPath $completeMarker)) {
-    $previousVersion = $env:VERSION
-    $env:VERSION = $version
-    try {
-        # Windows PowerShell turns redirected stderr output into a terminating error under "Stop"
-        $ErrorActionPreference = "Continue"
-        # A daemon would inherit the output handles and keep callers waiting for them to close
-        & (Join-Path $forkPath "gradlew.bat") --no-daemon -p $forkPath publishToMavenLocal "-Dmaven.repo.local=$repository"
-        if ($LASTEXITCODE -ne 0) {
-            throw "Publishing GTNHGradle $version failed."
-        }
-    } finally {
-        $env:VERSION = $previousVersion
-        $ErrorActionPreference = "Stop"
+function Assert-ForkUpgrade {
+    if (-not (Test-Path -LiteralPath $initScript)) {
+        return
     }
-    New-Item -ItemType File -Force -Path $completeMarker | Out-Null
+    $pins = [regex]::Matches([IO.File]::ReadAllText($initScript), "(?m)^def forkVersion = '([^'\r\n]+)'\r?$")
+    if ($pins.Count -ne 1) {
+        throw "Cannot identify the active fork version in $initScript."
+    }
+    $active = $pins[0].Groups[1].Value
+    $commit = git -C $forkPath rev-parse --verify --end-of-options "$active^{commit}"
+    if ($LASTEXITCODE -ne 0) {
+        throw "Cannot resolve active fork $active in this checkout. Fetch its history before installing."
+    }
+    git -C $forkPath merge-base --is-ancestor $commit HEAD
+    if ($LASTEXITCODE -ne 0) {
+        throw "The candidate does not include active fork $active. Integrate its changes before installing."
+    }
 }
 
 $content = @'
@@ -104,12 +106,52 @@ gradle.beforeSettings { settings ->
     }
 }
 '@
-$content = $content.Replace('@REPOSITORY@', $repository.Replace('\', '/')).Replace('@VERSION@', $version)
 
 New-Item -ItemType Directory -Force -Path $initDirectory | Out-Null
-$temporaryScript = "$initScript.tmp"
-[IO.File]::WriteAllText($temporaryScript, $content, [Text.UTF8Encoding]::new($false))
-Move-Item -Force -LiteralPath $temporaryScript -Destination $initScript
+# Serialize the ancestry check, publication and pin change across worktrees
+$lock = [IO.File]::Open("$initScript.lock", 'OpenOrCreate', 'ReadWrite', 'None')
+try {
+    $version = Get-CleanForkVersion
+    Assert-ForkUpgrade
+
+    # Created only after publishing succeeds
+    $completeMarker = Join-Path $repository "$version.complete"
+    if (-not (Test-Path -LiteralPath $completeMarker)) {
+        $previousVersion = $env:VERSION
+        $env:VERSION = $version
+        try {
+            # Windows PowerShell turns redirected stderr output into a terminating error under "Stop"
+            $ErrorActionPreference = "Continue"
+            # A daemon would inherit the output handles and keep callers waiting for them to close
+            & (Join-Path $forkPath "gradlew.bat") --no-daemon -p $forkPath publishToMavenLocal "-Dmaven.repo.local=$repository"
+            if ($LASTEXITCODE -ne 0) {
+                throw "Publishing GTNHGradle $version failed."
+            }
+        } finally {
+            $env:VERSION = $previousVersion
+            $ErrorActionPreference = "Stop"
+        }
+        if ((Get-CleanForkVersion) -cne $version) {
+            throw "The checkout changed during publication. The active fork is unchanged."
+        }
+        New-Item -ItemType File -Force -Path $completeMarker | Out-Null
+    }
+
+    $content = $content.Replace('@REPOSITORY@', $repository.Replace('\', '/')).Replace('@VERSION@', $version)
+    if ((Test-Path -LiteralPath $initScript) -and [IO.File]::ReadAllText($initScript) -ceq $content) {
+        Write-Host "GTNHGradle $version is already active."
+        return
+    }
+    $temporaryScript = "$initScript.tmp"
+    [IO.File]::WriteAllText($temporaryScript, $content, [Text.UTF8Encoding]::new($false))
+    if (Test-Path -LiteralPath $initScript) {
+        [IO.File]::Replace($temporaryScript, $initScript, "$initScript.backup")
+    } else {
+        [IO.File]::Move($temporaryScript, $initScript)
+    }
+} finally {
+    $lock.Dispose()
+}
 
 Write-Host "Installed GTNHGradle ${version}: $initScript"
 Write-Host "Remove that file to disable it."

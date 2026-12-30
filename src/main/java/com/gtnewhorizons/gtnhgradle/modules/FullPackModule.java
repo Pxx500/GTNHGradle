@@ -30,11 +30,13 @@ import org.gradle.api.provider.Provider;
 import org.gradle.api.tasks.TaskContainer;
 import org.gradle.api.tasks.TaskProvider;
 import org.gradle.jvm.toolchain.JavaLanguageVersion;
+import org.gradle.jvm.toolchain.JavaToolchainSpec;
 import org.jetbrains.annotations.NotNull;
 
 import com.gtnewhorizons.gtnhgradle.GTNHGradlePlugin;
 import com.gtnewhorizons.gtnhgradle.GTNHModule;
 import com.gtnewhorizons.gtnhgradle.PropertiesConfiguration;
+import com.gtnewhorizons.gtnhgradle.fullpack.CleanOldFullPackRunsTask;
 import com.gtnewhorizons.gtnhgradle.fullpack.FullPackExtension;
 import com.gtnewhorizons.gtnhgradle.fullpack.FullPackRuntimeLeaseService;
 import com.gtnewhorizons.gtnhgradle.fullpack.PrepareFullPackClientLaunchTask;
@@ -140,6 +142,12 @@ public class FullPackModule implements GTNHModule {
                     .getArtifacts()));
 
         final TaskContainer tasks = project.getTasks();
+        tasks.register("cleanOldFullPackRuns", CleanOldFullPackRunsTask.class, task -> {
+            task.setGroup("GTNH Buildscript");
+            task.setDescription("Lists old FullPack installations eligible for removal. Use --apply to delete them");
+            task.getCacheDirectory()
+                .set(extension.getCacheDirectory());
+        });
         final File clientRuntimePathFile = project.getLayout()
             .getBuildDirectory()
             .file("fullpack/client-runtime.path")
@@ -162,6 +170,9 @@ public class FullPackModule implements GTNHModule {
         final Object runDirectory = project.findProperty("runDir");
         final File requestedDirectory = runDirectory == null ? null : project.file(runDirectory);
         final Action<PrepareFullPackClientTask> configurePrepare = task -> {
+            task.usesService(runtimeLease);
+            task.getRuntimeLease()
+                .set(runtimeLease);
             task.getRunDirectory()
                 .fileValue(requestedDirectory);
             task.setGroup("GTNH Buildscript");
@@ -243,9 +254,7 @@ public class FullPackModule implements GTNHModule {
             task.getJavaLauncher()
                 .set(
                     gtnh.getToolchainService()
-                        .launcherFor(
-                            toolchain -> toolchain.getLanguageVersion()
-                                .set(JavaLanguageVersion.of(17))));
+                        .launcherFor(fullPackToolchain(project)));
             @SuppressWarnings("unchecked")
             final List<String> modernJvmArgs = (List<String>) project.property("modernJvmArgs");
             task.getExtraJvmArgs()
@@ -285,7 +294,9 @@ public class FullPackModule implements GTNHModule {
             task.doFirst("select prepared full-pack runtime", currentTask -> {
                 final RunMinecraftTask runTask = (RunMinecraftTask) currentTask;
                 final File preparedRuntime = requestedDirectory != null ? requestedDirectory
-                    : readRuntimeDirectory(clientRuntimePathFile);
+                    : runtimeLease.get()
+                        .runtime(clientRuntimePathFile.toPath())
+                        .toFile();
                 final File launcherPatch = new File(preparedRuntime, ".gtnh/launcher/lwjgl3ify-forgePatches.jar");
                 if (!launcherPatch.isFile()) {
                     throw new GradleException("Prepared full-pack runtime is missing " + launcherPatch);
@@ -297,8 +308,6 @@ public class FullPackModule implements GTNHModule {
                 launcherClasspath.setFrom(launcherPatch);
                 runTask.setClasspath(launcherClasspath.plus(runTask.getClasspath()));
                 runTask.setWorkingDir(preparedRuntime);
-                runtimeLease.get()
-                    .acquire(preparedRuntime.toPath());
             });
         };
         tasks.register("runFullPack", RunMinecraftTask.class, Distribution.CLIENT)
@@ -337,6 +346,7 @@ public class FullPackModule implements GTNHModule {
                         "runtimeMods",
                         prepareServer.get()
                             .getAdditionalMods());
+                task.usesService(runtimeLease);
                 configureRun.execute(task);
                 task.setDescription("Runs the complete GTNH server with the locally built mod");
                 task.dependsOn(prepareServer);
@@ -350,13 +360,17 @@ public class FullPackModule implements GTNHModule {
                         () -> List.of(
                             new File(
                                 requestedDirectory != null ? requestedDirectory
-                                    : readRuntimeDirectory(serverRuntimePathFile),
+                                    : runtimeLease.get()
+                                        .runtime(serverRuntimePathFile.toPath())
+                                        .toFile(),
                                 "lwjgl3ify-forgePatches.jar").getAbsolutePath(),
                             "nogui"));
                 task.doFirst("select prepared full-pack server runtime", currentTask -> {
                     final RunMinecraftTask runTask = (RunMinecraftTask) currentTask;
                     final File preparedRuntime = requestedDirectory != null ? requestedDirectory
-                        : readRuntimeDirectory(serverRuntimePathFile);
+                        : runtimeLease.get()
+                            .runtime(serverRuntimePathFile.toPath())
+                            .toFile();
                     final File serverLauncher = new File(preparedRuntime, "lwjgl3ify-forgePatches.jar");
                     if (!serverLauncher.isFile()) {
                         throw new GradleException("Prepared full-pack runtime is missing " + serverLauncher);
@@ -364,6 +378,20 @@ public class FullPackModule implements GTNHModule {
                     runTask.setWorkingDir(preparedRuntime);
                 });
             });
+    }
+
+    private static Action<JavaToolchainSpec> fullPackToolchain(Project project) {
+        final String version = project.getProviders()
+            .gradleProperty("fullPackJbr")
+            .getOrNull();
+        if (version == null) {
+            return spec -> spec.getLanguageVersion()
+                .set(JavaLanguageVersion.of(17));
+        }
+        return switch (version) {
+            case "17", "21", "25" -> ModernJavaModule.jetBrainsToolchain(Integer.parseInt(version));
+            default -> throw new GradleException("fullPackJbr must be 17, 21 or 25");
+        };
     }
 
     private static List<Path> earlyDependencies(Path directory) {
@@ -377,16 +405,6 @@ public class FullPackModule implements GTNHModule {
                 .toList();
         } catch (IOException e) {
             throw new UncheckedIOException("Failed to read early dependencies from " + directory, e);
-        }
-    }
-
-    private static File readRuntimeDirectory(File runtimePathFile) {
-        try {
-            return new File(
-                Files.readString(runtimePathFile.toPath(), StandardCharsets.UTF_8)
-                    .trim());
-        } catch (IOException e) {
-            throw new UncheckedIOException("Failed to locate the prepared full-pack runtime", e);
         }
     }
 

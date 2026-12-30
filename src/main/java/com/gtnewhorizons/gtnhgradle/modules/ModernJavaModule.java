@@ -66,6 +66,15 @@ public abstract class ModernJavaModule implements GTNHModule {
     @Inject
     public abstract JavaToolchainService getToolchainService();
 
+    static Action<JavaToolchainSpec> jetBrainsToolchain(int version) {
+        return spec -> {
+            spec.getLanguageVersion()
+                .set(JavaLanguageVersion.of(version));
+            spec.getVendor()
+                .set(JvmVendorSpec.JETBRAINS);
+        };
+    }
+
     @Override
     public boolean isEnabled(@NotNull PropertiesConfiguration configuration) {
         return configuration.moduleModernJava;
@@ -87,26 +96,11 @@ public abstract class ModernJavaModule implements GTNHModule {
                 .because("fixes duplicate mod errors in java 17 configurations using old gtnhlib");
         }
 
-        final Action<JavaToolchainSpec> java17Toolchain = (spec) -> {
-            spec.getLanguageVersion()
-                .set(JavaLanguageVersion.of(17));
-            spec.getVendor()
-                .set(JvmVendorSpec.JETBRAINS); // for enhanced HotSwap
-        };
+        final Action<JavaToolchainSpec> java17Toolchain = jetBrainsToolchain(17);
         ext.set("java17Toolchain", java17Toolchain);
-        final Action<JavaToolchainSpec> java21Toolchain = (spec) -> {
-            spec.getLanguageVersion()
-                .set(JavaLanguageVersion.of(21));
-            spec.getVendor()
-                .set(JvmVendorSpec.JETBRAINS); // for enhanced HotSwap
-        };
+        final Action<JavaToolchainSpec> java21Toolchain = jetBrainsToolchain(21);
         ext.set("java21Toolchain", java21Toolchain);
-        final Action<JavaToolchainSpec> java25Toolchain = (spec) -> {
-            spec.getLanguageVersion()
-                .set(JavaLanguageVersion.of(25));
-            spec.getVendor()
-                .set(JvmVendorSpec.JETBRAINS); // for enhanced HotSwap
-        };
+        final Action<JavaToolchainSpec> java25Toolchain = jetBrainsToolchain(25);
         ext.set("java25Toolchain", java25Toolchain);
         final Configuration java17DependenciesCfg = cfgs.create("java17Dependencies", c -> {
             c.extendsFrom(cfgs.getByName("runtimeClasspath"));
@@ -236,12 +230,7 @@ public abstract class ModernJavaModule implements GTNHModule {
             final List<String> modernJvmArgs = java17JvmArgs;
             ext.set("modernJvmArgs", modernJvmArgs);
 
-            final Action<JavaToolchainSpec> javaXToolchain = (spec) -> {
-                spec.getLanguageVersion()
-                    .set(JavaLanguageVersion.of(forcedToolchain));
-                spec.getVendor()
-                    .set(JvmVendorSpec.JETBRAINS); // for enhanced HotSwap
-            };
+            final Action<JavaToolchainSpec> javaXToolchain = jetBrainsToolchain(forcedToolchain);
             ext.set("javaXToolchain", javaXToolchain);
 
             final TaskProvider<SetupHotswapAgentTask> setupHotswapAgentX = tasks.register(

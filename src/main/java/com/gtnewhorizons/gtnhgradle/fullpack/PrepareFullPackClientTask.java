@@ -106,11 +106,14 @@ public abstract class PrepareFullPackClientTask extends DefaultTask {
     @Input
     public abstract ListProperty<String> getRequestedProductionModules();
 
+    @Internal
+    public abstract Property<FullPackRuntimeLeaseService> getRuntimeLease();
+
     @OutputFile
     public abstract RegularFileProperty getRuntimePathFile();
 
     @TaskAction
-    public void prepareClient() {
+    public void prepareClient() throws IOException {
         final FullPackManifest manifest = FullPackManifestParser.parse(downloadManifest());
         final List<FullPackManifest.MavenModule> requestedModules = getRequestedProductionModules().getOrElse(List.of())
             .stream()
@@ -122,13 +125,17 @@ public abstract class PrepareFullPackClientTask extends DefaultTask {
         for (File mod : getAdditionalMods()) {
             overlays.add(new FullPackDependencyOverlayPlanner.Overlay("mods/" + mod.getName(), mod.toPath()));
         }
-        final Path runtime = new FullPackInstaller(
+        final FullPackRuntimeLeaseService lease = getRuntimeLease().get();
+        final Path output = getRuntimePathFile().getAsFile()
+            .get()
+            .toPath();
+        final var runtime = new FullPackInstaller(
             getCacheDirectory().getAsFile()
                 .get()
                 .toPath(),
             getGitHubToken().getOrElse(""),
             publicAssetsDownload,
-            githubAssetsDownload).prepare(
+            githubAssetsDownload).prepareLeased(
                 manifest,
                 getOwner().get(),
                 getLocalModJar().getAsFile()
@@ -146,8 +153,9 @@ public abstract class PrepareFullPackClientTask extends DefaultTask {
                 getRunDirectory().getAsFile()
                     .map(File::toPath)
                     .getOrNull());
-        writeRuntimePath(runtime);
-        getLogger().lifecycle("Prepared GTNH {} at {}", getRuntimeDirectoryName().get(), runtime);
+        lease.register(output, runtime);
+        writeRuntimePath(output, runtime.directory());
+        getLogger().lifecycle("Prepared GTNH {} at {}", getRuntimeDirectoryName().get(), runtime.directory());
     }
 
     private List<FullPackDependencyOverlayPlanner.Artifact> productionArtifacts(
@@ -230,10 +238,7 @@ public abstract class PrepareFullPackClientTask extends DefaultTask {
             failure);
     }
 
-    private void writeRuntimePath(Path runtime) {
-        final Path destination = getRuntimePathFile().getAsFile()
-            .get()
-            .toPath();
+    private static void writeRuntimePath(Path destination, Path runtime) {
         try {
             Files.createDirectories(destination.getParent());
             Files.writeString(
