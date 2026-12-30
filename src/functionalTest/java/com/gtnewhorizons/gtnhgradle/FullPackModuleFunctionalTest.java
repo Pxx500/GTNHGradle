@@ -40,6 +40,30 @@ class FullPackModuleFunctionalTest {
     Path projectDirectory;
 
     @Test
+    void fullPackLaunchersUseTheRequestedJetBrainsRuntime() throws IOException {
+        setupProject();
+        Files.writeString(projectDirectory.resolve("build.gradle.kts"), """
+
+            listOf("runFullPack", "runFullPackServer", "prepareFullPackClientLaunch").forEach { name ->
+                val metadata = tasks.named<JavaExec>(name).get().javaLauncher.get().metadata
+                check(metadata.languageVersion.asInt() == 25 && metadata.vendor.contains("JetBrains")) {
+                    "$name selected ${metadata.vendor} ${metadata.languageVersion}"
+                }
+            }
+            """, StandardOpenOption.APPEND);
+        createRunner("help", "-PfullPackJbr=25").build();
+    }
+
+    @Test
+    void rejectsUnsupportedFullPackRuntime() throws IOException {
+        setupProject();
+        var result = createRunner("runFullPackServer", "-PfullPackJbr=8", "--dry-run").buildAndFail();
+        assertTrue(
+            result.getOutput()
+                .contains("fullPackJbr must be 17, 21 or 25"));
+    }
+
+    @Test
     void requiresAnExplicitLaunchFileOutsideTheGameDirectory() throws Exception {
         setupManifestProject(0);
         Path game = projectDirectory.resolve("template");

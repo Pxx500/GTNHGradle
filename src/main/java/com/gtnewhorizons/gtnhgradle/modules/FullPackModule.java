@@ -30,6 +30,7 @@ import org.gradle.api.provider.Provider;
 import org.gradle.api.tasks.TaskContainer;
 import org.gradle.api.tasks.TaskProvider;
 import org.gradle.jvm.toolchain.JavaLanguageVersion;
+import org.gradle.jvm.toolchain.JavaToolchainSpec;
 import org.jetbrains.annotations.NotNull;
 
 import com.gtnewhorizons.gtnhgradle.GTNHGradlePlugin;
@@ -253,9 +254,7 @@ public class FullPackModule implements GTNHModule {
             task.getJavaLauncher()
                 .set(
                     gtnh.getToolchainService()
-                        .launcherFor(
-                            toolchain -> toolchain.getLanguageVersion()
-                                .set(JavaLanguageVersion.of(17))));
+                        .launcherFor(fullPackToolchain(project)));
             @SuppressWarnings("unchecked")
             final List<String> modernJvmArgs = (List<String>) project.property("modernJvmArgs");
             task.getExtraJvmArgs()
@@ -379,6 +378,20 @@ public class FullPackModule implements GTNHModule {
                     runTask.setWorkingDir(preparedRuntime);
                 });
             });
+    }
+
+    private static Action<JavaToolchainSpec> fullPackToolchain(Project project) {
+        final String version = project.getProviders()
+            .gradleProperty("fullPackJbr")
+            .getOrNull();
+        if (version == null) {
+            return spec -> spec.getLanguageVersion()
+                .set(JavaLanguageVersion.of(17));
+        }
+        return switch (version) {
+            case "17", "21", "25" -> ModernJavaModule.jetBrainsToolchain(Integer.parseInt(version));
+            default -> throw new GradleException("fullPackJbr must be 17, 21 or 25");
+        };
     }
 
     private static List<Path> earlyDependencies(Path directory) {

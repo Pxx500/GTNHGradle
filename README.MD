@@ -28,6 +28,16 @@ Or start a full dedicated server with:
 ./gradlew runFullPackServer
 ```
 
+FullPack uses Java 17 by default. To select JetBrains Runtime 17, 21 or 25, pass `-PfullPackJbr=<version>`
+to either task or to `prepareFullPackClientLaunch`. For structural class redefinition on JBR 25, run
+
+```shell
+./gradlew runFullPack -PfullPackJbr=25 --mcJvmArgs=-XX:+AllowEnhancedClassRedefinition
+./gradlew runFullPackServer -PfullPackJbr=25 --mcJvmArgs=-XX:+AllowEnhancedClassRedefinition
+```
+
+The selection affects the game JVM only. It leaves `runtimeMods` and `-PrunDir` unchanged.
+
 `runFullPack` runs `prepareFullPackClient` automatically. Downloaded files are shared between projects under
 `<GRADLE_USER_HOME>/caches/gtnh/fullpack`.
 Each game directory has private copies of installed files so changes cannot affect the shared downloads.
